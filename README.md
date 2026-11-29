@@ -92,8 +92,10 @@ git clone -b IntegracionBackendYFrontendAnidados [https://github.com/mabricenos-
     BACKEND:
       cd backend
       mvnw.cmd test
+      http://localhost:8080/swagger-ui.html
 
     FRONTEND:
       cd frontend
       npx vitest run
+      http://localhost:5173/
 
