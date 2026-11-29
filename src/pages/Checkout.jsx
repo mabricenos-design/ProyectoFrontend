@@ -1,0 +1,158 @@
+import React, { useState } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
+import { useCart } from '../context/CartContext';
+import { useAuth } from '../context/AuthContext';
+import { boletaService } from '../services/boletaService';
+import { extraerMensajeError } from '../services/api';
+
+export const Checkout = () => {
+  const navigate = useNavigate();
+  const { carrito, vaciarCarrito, subtotal, envio, total } = useCart();
+  const { usuario } = useAuth();
+
+  const [titular, setTitular] = useState(usuario ? usuario.nombre : '');
+  const [numeroTarjeta, setNumeroTarjeta] = useState('');
+  const [vencimiento, setVencimiento] = useState('');
+  const [cvv, setCvv] = useState('');
+  const [procesando, setProcesando] = useState(false);
+  const [errorPago, setErrorPago] = useState('');
+
+  const handlePago = async (e) => {
+    e.preventDefault();
+    setErrorPago('');
+
+    if (carrito.length === 0) {
+      setErrorPago('No tienes productos en el carrito.');
+      return;
+    }
+
+    try {
+      setProcesando(true);
+      const boletaGenerada = await boletaService.crear(carrito);
+      vaciarCarrito();
+      navigate('/estado-pedido', {
+        state: {
+          mensajeExito: `¡Compra realizada con éxito! Boleta N° ${boletaGenerada.id} registrada.`,
+          boletaSeleccionadaId: boletaGenerada.id,
+        },
+      });
+    } catch (err) {
+      setErrorPago(
+        extraerMensajeError(
+          err,
+          'No se pudo procesar la compra. Verifica el stock disponible e inténtalo nuevamente.'
+        )
+      );
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  return (
+    <main className="container my-5" style={{ maxWidth: '580px' }}>
+      <div className="card shadow-sm border p-4 bg-white">
+        <div className="text-center mb-4">
+          <div className="fs-1">💳</div>
+          <span className="text-warning fw-bold text-uppercase small">MODAEXPRESS</span>
+          <h2 className="fw-bold">Datos de Pago</h2>
+          <p className="text-muted small mb-0">
+            Total a pagar: <strong className="text-dark">${total.toLocaleString('es-CL')}</strong>{' '}
+            (Subtotal ${subtotal.toLocaleString('es-CL')} + Envío ${envio.toLocaleString('es-CL')})
+          </p>
+        </div>
+
+        {errorPago && (
+          <div className="alert alert-danger" role="alert">
+            {errorPago}
+          </div>
+        )}
+
+        <form onSubmit={handlePago}>
+          <div className="mb-3">
+            <label className="form-label fw-bold" htmlFor="titularTarjeta">
+              Nombre en la tarjeta
+            </label>
+            <input
+              id="titularTarjeta"
+              type="text"
+              className="form-control"
+              value={titular}
+              onChange={(e) => setTitular(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="mb-3">
+            <label className="form-label fw-bold" htmlFor="numeroTarjeta">
+              Número de tarjeta
+            </label>
+            <input
+              id="numeroTarjeta"
+              type="text"
+              className="form-control"
+              placeholder="1234 5678 9012 3456"
+              maxLength="19"
+              value={numeroTarjeta}
+              onChange={(e) => setNumeroTarjeta(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="row g-3 mb-4">
+            <div className="col-6">
+              <label className="form-label fw-bold" htmlFor="vencimientoTarjeta">
+                Vencimiento
+              </label>
+              <input
+                id="vencimientoTarjeta"
+                type="text"
+                className="form-control"
+                placeholder="MM/AA"
+                maxLength="5"
+                value={vencimiento}
+                onChange={(e) => setVencimiento(e.target.value)}
+                required
+              />
+            </div>
+            <div className="col-6">
+              <label className="form-label fw-bold" htmlFor="cvvTarjeta">
+                CVV
+              </label>
+              <input
+                id="cvvTarjeta"
+                type="password"
+                className="form-control"
+                placeholder="123"
+                maxLength="3"
+                value={cvv}
+                onChange={(e) => setCvv(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-dark w-100 py-2 fw-bold"
+            disabled={procesando || carrito.length === 0}
+          >
+            {procesando ? (
+              <>
+                <span className="spinner-border spinner-border-sm me-2" role="status" />
+                Procesando compra...
+              </>
+            ) : (
+              'Confirmar y Pagar'
+            )}
+          </button>
+        </form>
+
+        <div className="text-center mt-3">
+          <Link to="/carrito" className="text-muted text-decoration-none small">
+            ← Volver al carrito
+          </Link>
+        </div>
+      </div>
+    </main>
+  );
+};
