@@ -9,6 +9,7 @@ const BADGE_ESTADO = {
   ENVIADA: 'bg-info text-dark',
   ENTREGADA: 'bg-primary text-white',
   CANCELADA: 'bg-danger text-white',
+  DEVUELTA: 'bg-warning text-dark',
 };
 
 export const OrderStatus = () => {

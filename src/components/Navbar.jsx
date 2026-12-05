@@ -41,7 +41,7 @@ export const Navbar = () => {
 
           <div className="collapse navbar-collapse justify-content-center" id="navbarNav">
             <ul className="navbar-nav gap-2 text-center align-items-center">
-              {/* VENDEDOR: solo ve Productos y Órdenes */}
+              {/* VENDEDOR: ve Productos, Órdenes y Reporte Ventas */}
               {esVendedor ? (
                 <>
                   <li className="nav-item">
@@ -49,6 +49,11 @@ export const Navbar = () => {
                   </li>
                   <li className="nav-item">
                     <Link className="nav-link fw-bold" to="/ordenes">Órdenes</Link>
+                  </li>
+                  <li className="nav-item">
+                    <Link className="nav-link fw-bold text-info" to="/reporte-ventas">
+                      Reporte Ventas
+                    </Link>
                   </li>
                 </>
               ) : (
@@ -80,6 +85,11 @@ export const Navbar = () => {
                     <>
                       <li className="nav-item">
                         <Link className="nav-link fw-bold text-info" to="/ordenes">Órdenes</Link>
+                      </li>
+                      <li className="nav-item">
+                        <Link className="nav-link fw-bold text-info" to="/reporte-ventas">
+                          Reporte Ventas
+                        </Link>
                       </li>
                       <li className="nav-item">
                         <Link className="btn btn-sm btn-outline-warning ms-lg-2 fw-bold" to="/admin">

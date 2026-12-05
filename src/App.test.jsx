@@ -54,6 +54,8 @@ vi.mock('./services/boletaService', () => ({
     listarTodas: vi.fn(),
     buscarPorId: vi.fn(),
     cambiarEstado: vi.fn(),
+    devolver: vi.fn(),
+    obtenerReporte: vi.fn(),
     eliminar: vi.fn(),
   },
 }));

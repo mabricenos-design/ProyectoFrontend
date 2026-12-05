@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/gw';
 export const STORAGE_SESION_KEY = 'modaexpress_sesion';
 
 export function obtenerSesionGuardada() {
@@ -45,9 +45,9 @@ api.interceptors.request.use(
   (config) => {
     const url = config.url || '';
     const esRutaAuthPublica =
-      url.includes('/auth/login') ||
-      url.includes('/auth/registro') ||
-      url.includes('/auth/refresh');
+      url.includes('/seguridad/login') ||
+      url.includes('/seguridad/registro') ||
+      url.includes('/seguridad/refresh');
 
     if (!esRutaAuthPublica) {
       const sesion = obtenerSesionGuardada();
@@ -60,7 +60,7 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Control de cola para evitar múltiples llamadas simultáneas a /auth/refresh
+// Control de cola para evitar múltiples llamadas simultáneas a /seguridad/refresh
 let renovandoToken = false;
 let colaPeticionesFallidas = [];
 
@@ -92,9 +92,9 @@ api.interceptors.response.use(
 
     const url = originalRequest?.url || '';
     const esRutaAuth =
-      url.includes('/auth/login') ||
-      url.includes('/auth/registro') ||
-      url.includes('/auth/refresh');
+      url.includes('/seguridad/login') ||
+      url.includes('/seguridad/registro') ||
+      url.includes('/seguridad/refresh');
 
     if (status === 401 && originalRequest && !originalRequest._retry && !esRutaAuth) {
       const sesionActual = obtenerSesionGuardada();
@@ -119,7 +119,7 @@ api.interceptors.response.use(
 
       try {
         const { data } = await axios.post(
-          `${API_URL}/auth/refresh`,
+          `${API_URL}/seguridad/refresh`,
           { refreshToken: sesionActual.refreshToken },
           { headers: { 'Content-Type': 'application/json' } }
         );

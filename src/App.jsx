@@ -19,6 +19,7 @@ import { Register } from './pages/Register';
 import { Admin } from './pages/Admin';
 import { OrdersList } from './pages/OrdersList';
 import { OrderDetail } from './pages/OrderDetail';
+import ReporteVentas from './pages/ReporteVentas';
 
 const BannerPermisoGlobal = () => {
   const { avisoPermiso, limpiarAvisoPermiso } = useAuth();
@@ -107,6 +108,16 @@ export function App() {
                   element={
                     <RutaProtegida roles={['ADMIN']}>
                       <Admin />
+                    </RutaProtegida>
+                  }
+                />
+
+                {/* Ruta de Reporte de Ventas (ADMIN y VENDEDOR) */}
+                <Route
+                  path="/reporte-ventas"
+                  element={
+                    <RutaProtegida roles={['ADMIN', 'VENDEDOR']}>
+                      <ReporteVentas />
                     </RutaProtegida>
                   }
                 />

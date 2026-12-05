@@ -10,6 +10,7 @@ const BADGE_ESTADO = {
   ENVIADA: 'bg-info text-dark',
   ENTREGADA: 'bg-primary text-white',
   CANCELADA: 'bg-danger text-white',
+  DEVUELTA: 'bg-warning text-dark',
 };
 
 const ESTADOS_DISPONIBLES = ['PENDIENTE', 'PAGADA', 'ENVIADA', 'ENTREGADA', 'CANCELADA'];
@@ -110,6 +111,8 @@ export const OrderDetail = () => {
       </main>
     );
   }
+
+  const esEstadoFinal = boleta.estado === 'CANCELADA' || boleta.estado === 'DEVUELTA';
 
   return (
     <main className="container my-5">
@@ -236,7 +239,7 @@ export const OrderDetail = () => {
                   id="selectEstadoBoleta"
                   className="form-select mb-3"
                   value={nuevoEstado}
-                  disabled={boleta.estado === 'CANCELADA' || guardando}
+                  disabled={esEstadoFinal || guardando}
                   onChange={(e) => setNuevoEstado(e.target.value)}
                 >
                   {ESTADOS_DISPONIBLES.map((est) => (
@@ -244,9 +247,18 @@ export const OrderDetail = () => {
                       {est}
                     </option>
                   ))}
+                  {boleta.estado === 'DEVUELTA' && (
+                    <option value="DEVUELTA">DEVUELTA</option>
+                  )}
                 </select>
 
-                {boleta.estado !== 'CANCELADA' && nuevoEstado === 'CANCELADA' && (
+                {esEstadoFinal && (
+                  <div className="alert alert-secondary py-2 small">
+                    Esta boleta está en estado <strong>{boleta.estado}</strong> y no admite cambios de estado.
+                  </div>
+                )}
+
+                {!esEstadoFinal && nuevoEstado === 'CANCELADA' && (
                   <div className="alert alert-warning py-2 small">
                     Al cancelar esta boleta se repondrá automáticamente el stock de sus productos.
                   </div>
@@ -257,7 +269,7 @@ export const OrderDetail = () => {
                   className="btn btn-dark w-100 fw-bold mb-3"
                   disabled={
                     guardando ||
-                    boleta.estado === 'CANCELADA' ||
+                    esEstadoFinal ||
                     nuevoEstado === boleta.estado
                   }
                 >

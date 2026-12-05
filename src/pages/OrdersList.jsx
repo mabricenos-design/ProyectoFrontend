@@ -10,6 +10,7 @@ const BADGE_ESTADO = {
   ENVIADA: 'bg-info text-dark',
   ENTREGADA: 'bg-primary text-white',
   CANCELADA: 'bg-danger text-white',
+  DEVUELTA: 'bg-warning text-dark',
 };
 
 export const OrdersList = () => {
@@ -91,6 +92,7 @@ export const OrdersList = () => {
               <option value="ENVIADA">ENVIADA</option>
               <option value="ENTREGADA">ENTREGADA</option>
               <option value="CANCELADA">CANCELADA</option>
+              <option value="DEVUELTA">DEVUELTA</option>
             </select>
           </div>
           <div className="col-md-2 text-md-end text-muted small">
