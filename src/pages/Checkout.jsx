@@ -3,12 +3,18 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { boletaService } from '../services/boletaService';
+import { envioService } from '../services/envioService';
 import { extraerMensajeError } from '../services/api';
 
 export const Checkout = () => {
   const navigate = useNavigate();
   const { carrito, vaciarCarrito, subtotal, envio, total } = useCart();
   const { usuario } = useAuth();
+
+  const [region, setRegion] = useState('Región Metropolitana');
+  const [comuna, setComuna] = useState('');
+  const [direccion, setDireccion] = useState('');
+  const [tipoDespacho, setTipoDespacho] = useState('ESTANDAR');
 
   const [titular, setTitular] = useState(usuario ? usuario.nombre : '');
   const [numeroTarjeta, setNumeroTarjeta] = useState('');
@@ -29,6 +35,19 @@ export const Checkout = () => {
     try {
       setProcesando(true);
       const boletaGenerada = await boletaService.crear(carrito);
+
+      try {
+        await envioService.crear({
+          boletaId: boletaGenerada.id,
+          direccion: direccion.trim(),
+          comuna: comuna.trim(),
+          region,
+          tipoDespacho,
+        });
+      } catch {
+        // No bloqueamos la orden si el envío queda pendiente de reintento
+      }
+
       vaciarCarrito();
       navigate('/estado-pedido', {
         state: {
@@ -54,7 +73,7 @@ export const Checkout = () => {
         <div className="text-center mb-4">
           <div className="fs-1">💳</div>
           <span className="text-warning fw-bold text-uppercase small">MODAEXPRESS</span>
-          <h2 className="fw-bold">Datos de Pago</h2>
+          <h2 className="fw-bold">Datos de Despacho y Pago</h2>
           <p className="text-muted small mb-0">
             Total a pagar: <strong className="text-dark">${total.toLocaleString('es-CL')}</strong>{' '}
             (Subtotal ${subtotal.toLocaleString('es-CL')} + Envío ${envio.toLocaleString('es-CL')})
@@ -68,6 +87,70 @@ export const Checkout = () => {
         )}
 
         <form onSubmit={handlePago}>
+          <div className="row g-2 mb-3">
+            <div className="col-6">
+              <label className="form-label fw-bold" htmlFor="regionCheckout">
+                Región
+              </label>
+              <select
+                id="regionCheckout"
+                className="form-select"
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+              >
+                <option value="Región Metropolitana">Región Metropolitana</option>
+                <option value="Región de Valparaíso">Región de Valparaíso</option>
+                <option value="Región de O'Higgins">Región de O'Higgins</option>
+                <option value="Otra Región">Otra Región</option>
+              </select>
+            </div>
+            <div className="col-6">
+              <label className="form-label fw-bold" htmlFor="comunaCheckout">
+                Comuna
+              </label>
+              <input
+                id="comunaCheckout"
+                type="text"
+                className="form-control"
+                placeholder="Ej: Santiago"
+                value={comuna}
+                onChange={(e) => setComuna(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+
+          <div className="row g-2 mb-3">
+            <div className="col-8">
+              <label className="form-label fw-bold" htmlFor="direccionCheckout">
+                Dirección
+              </label>
+              <input
+                id="direccionCheckout"
+                type="text"
+                className="form-control"
+                placeholder="Calle y número"
+                value={direccion}
+                onChange={(e) => setDireccion(e.target.value)}
+                required
+              />
+            </div>
+            <div className="col-4">
+              <label className="form-label fw-bold" htmlFor="tipoDespachoCheckout">
+                Despacho
+              </label>
+              <select
+                id="tipoDespachoCheckout"
+                className="form-select"
+                value={tipoDespacho}
+                onChange={(e) => setTipoDespacho(e.target.value)}
+              >
+                <option value="ESTANDAR">Estándar</option>
+                <option value="EXPRESS">Express</option>
+              </select>
+            </div>
+          </div>
+
           <div className="mb-3">
             <label className="form-label fw-bold" htmlFor="titularTarjeta">
               Nombre en la tarjeta

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { productoService } from '../services/productoService';
+import { inventarioService } from '../services/inventarioService';
 import { extraerMensajeError } from '../services/api';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
@@ -12,38 +13,84 @@ export const ProductDetail = () => {
   const { estaAutenticado, rol } = useAuth();
 
   const [producto, setProducto] = useState(null);
+  const [variantes, setVariantes] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState('');
   const [mensajeAlerta, setMensajeAlerta] = useState('');
 
   const [talla, setTalla] = useState('M');
+  const [color, setColor] = useState('UNICO');
   const [cantidad, setCantidad] = useState(1);
 
   useEffect(() => {
     let activo = true;
 
-    const cargarProducto = async () => {
+    const cargarProductoEInventario = async () => {
       try {
         setCargando(true);
-        const data = await productoService.buscarPorId(id);
-        if (activo) {
-          setProducto(data);
-          setErrorCarga('');
+        const [prodRes, invRes] = await Promise.allSettled([
+          productoService.buscarPorId(id),
+          inventarioService.listarPorProducto(id),
+        ]);
+
+        if (!activo) return;
+
+        if (prodRes.status === 'rejected') {
+          setErrorCarga(extraerMensajeError(prodRes.reason, 'No se pudo cargar el detalle del producto.'));
+          return;
         }
-      } catch (err) {
-        if (activo) {
-          setErrorCarga(extraerMensajeError(err, 'No se pudo cargar el detalle del producto.'));
+
+        setProducto(prodRes.value);
+        setErrorCarga('');
+
+        if (invRes.status === 'fulfilled' && Array.isArray(invRes.value) && invRes.value.length > 0) {
+          setVariantes(invRes.value);
+          const primeraConStock = invRes.value.find((v) => v.stockDisponible > 0) || invRes.value[0];
+          setTalla(primeraConStock.talla);
+          setColor(primeraConStock.color);
+        } else {
+          setVariantes([]);
         }
       } finally {
         if (activo) setCargando(false);
       }
     };
 
-    cargarProducto();
+    cargarProductoEInventario();
     return () => {
       activo = false;
     };
   }, [id]);
+
+  const tallasDisponibles = useMemo(() => {
+    if (variantes.length === 0) return ['S', 'M', 'L', 'XL'];
+    return [...new Set(variantes.map((v) => v.talla))];
+  }, [variantes]);
+
+  const coloresDisponibles = useMemo(() => {
+    if (variantes.length === 0) return ['UNICO'];
+    const coloresDeTalla = variantes.filter((v) => v.talla === talla).map((v) => v.color);
+    return coloresDeTalla.length > 0
+      ? [...new Set(coloresDeTalla)]
+      : [...new Set(variantes.map((v) => v.color))];
+  }, [variantes, talla]);
+
+  useEffect(() => {
+    if (coloresDisponibles.length > 0 && !coloresDisponibles.includes(color)) {
+      setColor(coloresDisponibles[0]);
+    }
+  }, [coloresDisponibles, color]);
+
+  const varianteSeleccionada = useMemo(() => {
+    return variantes.find((v) => v.talla === talla && v.color === color) || null;
+  }, [variantes, talla, color]);
+
+  const stockActual = useMemo(() => {
+    if (variantes.length > 0) {
+      return varianteSeleccionada ? varianteSeleccionada.stockDisponible : 0;
+    }
+    return producto?.stock ?? 0;
+  }, [variantes, varianteSeleccionada, producto]);
 
   const handleAgregar = () => {
     setMensajeAlerta('');
@@ -59,7 +106,12 @@ export const ProductDetail = () => {
       return;
     }
 
-    const exito = agregarAlCarrito(producto, cantNum, talla);
+    if (stockActual <= 0) {
+      setMensajeAlerta('No hay stock disponible para la talla y color seleccionados.');
+      return;
+    }
+
+    const exito = agregarAlCarrito(producto, cantNum, talla, color, stockActual);
     if (exito) {
       navigate('/carrito');
     } else {
@@ -115,8 +167,10 @@ export const ProductDetail = () => {
 
             <div className="d-flex align-items-baseline gap-3 mb-3 border-bottom pb-3">
               <strong className="fs-2">${producto.precio.toLocaleString('es-CL')}</strong>
-              <span className="text-warning fw-bold">
-                Stock disponible: {producto.stock} unidades
+              <span className={`fw-bold ${stockActual > 0 ? 'text-success' : 'text-danger'}`}>
+                {stockActual > 0
+                  ? `Stock disponible: ${stockActual} unidades`
+                  : 'Agotado en esta combinación'}
               </span>
             </div>
 
@@ -128,7 +182,6 @@ export const ProductDetail = () => {
               </div>
             )}
 
-            {/* El rol VENDEDOR solo visualiza el detalle, no puede comprar */}
             {esVendedor ? (
               <div className="alert alert-info mt-3" role="alert">
                 Modo consulta (<strong>VENDEDOR</strong>): las opciones de compra están deshabilitadas para este perfil.
@@ -136,7 +189,7 @@ export const ProductDetail = () => {
             ) : (
               <>
                 <div className="row g-3 my-3">
-                  <div className="col-6">
+                  <div className="col-4">
                     <label className="form-label fw-bold" htmlFor="selectTalla">
                       Talla:
                     </label>
@@ -146,14 +199,33 @@ export const ProductDetail = () => {
                       value={talla}
                       onChange={(e) => setTalla(e.target.value)}
                     >
-                      <option value="S">S - Pequeño</option>
-                      <option value="M">M - Mediano</option>
-                      <option value="L">L - Grande</option>
-                      <option value="XL">XL - Extra Grande</option>
+                      {tallasDisponibles.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
-                  <div className="col-6">
+                  <div className="col-4">
+                    <label className="form-label fw-bold" htmlFor="selectColor">
+                      Color:
+                    </label>
+                    <select
+                      id="selectColor"
+                      className="form-select"
+                      value={color}
+                      onChange={(e) => setColor(e.target.value)}
+                    >
+                      {coloresDisponibles.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-4">
                     <label className="form-label fw-bold" htmlFor="inputCantidad">
                       Cantidad:
                     </label>
@@ -163,8 +235,8 @@ export const ProductDetail = () => {
                       className="form-control"
                       value={cantidad}
                       min="1"
-                      max={producto.stock}
-                      disabled={producto.stock === 0}
+                      max={Math.max(1, stockActual)}
+                      disabled={stockActual === 0}
                       onChange={(e) => setCantidad(e.target.value)}
                     />
                   </div>
@@ -175,9 +247,9 @@ export const ProductDetail = () => {
                     type="button"
                     className="btn btn-dark py-2 fw-bold"
                     onClick={handleAgregar}
-                    disabled={producto.stock === 0}
+                    disabled={stockActual === 0}
                   >
-                    {producto.stock > 0 ? 'Agregar al carrito' : 'Sin Stock'}
+                    {stockActual > 0 ? 'Agregar al carrito' : 'Sin Stock'}
                   </button>
                 </div>
               </>

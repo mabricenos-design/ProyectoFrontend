@@ -4,6 +4,14 @@ import { productoService } from '../services/productoService';
 import { categoriaService } from '../services/categoriaService';
 import { boletaService } from '../services/boletaService';
 import { usuarioService } from '../services/usuarioService';
+import { inventarioService } from '../services/inventarioService';
+import { pagoService } from '../services/pagoService';
+import {
+  devolucionService,
+  ESTADOS_DEVOLUCION,
+  ETIQUETAS_ESTADO_DEVOLUCION,
+  MOTIVOS_DEVOLUCION,
+} from '../services/devolucionService';
 import { extraerMensajeError } from '../services/api';
 
 const PRODUCTO_INICIAL = {
@@ -24,6 +32,25 @@ const USUARIO_INICIAL = {
   activo: true,
 };
 
+const VARIANTE_INICIAL = {
+  productoId: '',
+  talla: 'M',
+  color: 'UNICO',
+  stockInicial: 10,
+  stockMinimo: 5,
+};
+
+const BADGE_DEVOLUCION = {
+  SOLICITADA: 'bg-warning text-dark',
+  EN_REVISION: 'bg-info text-dark',
+  APROBADA: 'bg-success text-white',
+  RECHAZADA: 'bg-danger text-white',
+  PRODUCTO_RECIBIDO: 'bg-primary text-white',
+  EN_PROCESAMIENTO: 'bg-primary text-white',
+  FINALIZADA: 'bg-success text-white',
+  CANCELADA: 'bg-secondary text-white',
+};
+
 export const Admin = () => {
   const [pestanaActiva, setPestanaActiva] = useState('productos');
   const [cargando, setCargando] = useState(true);
@@ -35,6 +62,11 @@ export const Admin = () => {
   const [categorias, setCategorias] = useState([]);
   const [boletas, setBoletas] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
+  const [inventario, setInventario] = useState([]);
+  const [alertasInventario, setAlertasInventario] = useState([]);
+  const [pagos, setPagos] = useState([]);
+  const [resumenPagos, setResumenPagos] = useState(null);
+  const [devoluciones, setDevoluciones] = useState([]);
 
   // Estado formulario Productos
   const [formProducto, setFormProducto] = useState(PRODUCTO_INICIAL);
@@ -51,6 +83,15 @@ export const Admin = () => {
   const [editandoUsuarioId, setEditandoUsuarioId] = useState(null);
   const [confirmarBorrarUsuarioId, setConfirmarBorrarUsuarioId] = useState(null);
 
+  // Estado formulario Inventario (Tallas/Colores)
+  const [formVariante, setFormVariante] = useState(VARIANTE_INICIAL);
+  const [ajustesCantidad, setAjustesCantidad] = useState({});
+
+  // Estado gestión de Devoluciones
+  const [filtroEstadoDevolucion, setFiltroEstadoDevolucion] = useState('TODOS');
+  const [rechazandoDevolucionId, setRechazandoDevolucionId] = useState(null);
+  const [motivoRechazo, setMotivoRechazo] = useState('');
+
   const mostrarFeedback = (tipo, texto) => {
     setMensaje({ tipo, texto });
   };
@@ -64,6 +105,7 @@ export const Admin = () => {
         boletaService.listarTodas(),
         usuarioService.listar(),
       ]);
+
       setProductos(prodsData);
       setCategorias(catsData);
       setBoletas(boletasData);
@@ -73,6 +115,40 @@ export const Admin = () => {
         setFormProducto((prev) =>
           prev.categoriaId ? prev : { ...prev, categoriaId: String(catsData[0].id) }
         );
+      }
+
+      if (prodsData.length > 0) {
+        setFormVariante((prev) =>
+          prev.productoId ? prev : { ...prev, productoId: prodsData[0].id }
+        );
+      }
+
+      // Cargar datos de microservicios Inventario (8083), Pagos (8084) y Devoluciones (8086)
+      const [invRes, alertasRes, pagosRes, resumenPagosRes, devolucionesRes] =
+        await Promise.allSettled([
+          inventarioService.listar(),
+          inventarioService.obtenerAlertas(),
+          pagoService.listarTodos(),
+          pagoService.obtenerResumen(),
+          devolucionService.listarTodas(),
+        ]);
+
+      if (invRes.status === 'fulfilled') {
+        setInventario(Array.isArray(invRes.value) ? invRes.value : []);
+      }
+      if (alertasRes.status === 'fulfilled') {
+        setAlertasInventario(Array.isArray(alertasRes.value) ? alertasRes.value : []);
+      }
+      if (pagosRes.status === 'fulfilled') {
+        setPagos(Array.isArray(pagosRes.value) ? pagosRes.value : []);
+      }
+      if (resumenPagosRes.status === 'fulfilled') {
+        setResumenPagos(resumenPagosRes.value);
+      }
+      if (devolucionesRes.status === 'fulfilled') {
+        const rawDev = devolucionesRes.value;
+        const listaDev = Array.isArray(rawDev) ? rawDev : rawDev?.content || [];
+        setDevoluciones(listaDev);
       }
     } catch (err) {
       mostrarFeedback('danger', extraerMensajeError(err, 'Error al cargar los datos del panel.'));
@@ -84,6 +160,51 @@ export const Admin = () => {
   useEffect(() => {
     cargarTodo();
   }, [cargarTodo]);
+
+  // ==================== HANDLERS DEVOLUCIONES ====================
+  const handleAprobarDevolucion = async (devolucion) => {
+    setMensaje({ tipo: '', texto: '' });
+    try {
+      setGuardando(true);
+      await devolucionService.aprobarSolicitud(
+        devolucion,
+        'Solicitud de devolución aprobada por administrador'
+      );
+      mostrarFeedback(
+        'success',
+        `Devolución #${devolucion.id} (Boleta #${devolucion.pedidoId}) aprobada correctamente.`
+      );
+      await cargarTodo();
+    } catch (err) {
+      mostrarFeedback('danger', extraerMensajeError(err, 'No se pudo aprobar la devolución.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const handleConfirmarRechazoDevolucion = async (devolucion) => {
+    setMensaje({ tipo: '', texto: '' });
+    if (!motivoRechazo.trim()) {
+      mostrarFeedback('warning', 'Debes escribir el motivo del rechazo para el cliente.');
+      return;
+    }
+
+    try {
+      setGuardando(true);
+      await devolucionService.rechazarSolicitud(devolucion, motivoRechazo);
+      setRechazandoDevolucionId(null);
+      setMotivoRechazo('');
+      mostrarFeedback(
+        'info',
+        `Devolución #${devolucion.id} (Boleta #${devolucion.pedidoId}) rechazada.`
+      );
+      await cargarTodo();
+    } catch (err) {
+      mostrarFeedback('danger', extraerMensajeError(err, 'No se pudo rechazar la devolución.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
 
   // ==================== HANDLERS PRODUCTOS ====================
   const handleGuardarProducto = async (e) => {
@@ -154,6 +275,64 @@ export const Admin = () => {
     } catch (err) {
       mostrarFeedback('danger', extraerMensajeError(err, 'No se pudo eliminar el producto.'));
       setConfirmarBorrarProductoId(null);
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  // ==================== HANDLERS INVENTARIO ====================
+  const handleCrearVariante = async (e) => {
+    e.preventDefault();
+    setMensaje({ tipo: '', texto: '' });
+
+    if (!formVariante.productoId) {
+      mostrarFeedback('warning', 'Debes seleccionar un producto.');
+      return;
+    }
+
+    try {
+      setGuardando(true);
+      await inventarioService.crearVariante({
+        productoId: formVariante.productoId,
+        talla: formVariante.talla,
+        color: formVariante.color.trim().toUpperCase() || 'UNICO',
+        stockInicial: Number(formVariante.stockInicial),
+        stockMinimo: Number(formVariante.stockMinimo),
+      });
+      mostrarFeedback('success', 'Variante de inventario registrada correctamente.');
+      setFormVariante({
+        ...VARIANTE_INICIAL,
+        productoId: productos.length > 0 ? productos[0].id : '',
+      });
+      await cargarTodo();
+    } catch (err) {
+      mostrarFeedback('danger', extraerMensajeError(err, 'No se pudo registrar la variante.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const handleAjustarStock = async (varianteId, tipo) => {
+    setMensaje({ tipo: '', texto: '' });
+    const cant = Number(ajustesCantidad[varianteId] ?? 1);
+
+    if (isNaN(cant) || cant <= 0) {
+      mostrarFeedback('warning', 'La cantidad a ajustar debe ser mayor a 0.');
+      return;
+    }
+
+    try {
+      setGuardando(true);
+      await inventarioService.ajustarStock(
+        varianteId,
+        tipo,
+        cant,
+        `${tipo} manual desde Panel Admin`
+      );
+      mostrarFeedback('success', `Stock actualizado (${tipo} de ${cant} unid.).`);
+      await cargarTodo();
+    } catch (err) {
+      mostrarFeedback('danger', extraerMensajeError(err, 'No se pudo ajustar el stock.'));
     } finally {
       setGuardando(false);
     }
@@ -287,6 +466,18 @@ export const Admin = () => {
     }
   };
 
+  const devolucionesPendientes = devoluciones.filter(
+    (d) =>
+      d.estado === ESTADOS_DEVOLUCION.SOLICITADA ||
+      d.estado === ESTADOS_DEVOLUCION.EN_REVISION
+  );
+
+  const devolucionesFiltradas = devoluciones
+    .filter((d) =>
+      filtroEstadoDevolucion === 'TODOS' ? true : d.estado === filtroEstadoDevolucion
+    )
+    .sort((a, b) => Number(b.id) - Number(a.id));
+
   return (
     <main className="container my-5">
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
@@ -333,6 +524,27 @@ export const Admin = () => {
         <li className="nav-item">
           <button
             type="button"
+            className={`nav-link fw-bold ${pestanaActiva === 'inventario' ? 'active text-dark' : 'text-muted'}`}
+            onClick={() => setPestanaActiva('inventario')}
+          >
+            Inventario ({inventario.length})
+            {alertasInventario.length > 0 && (
+              <span className="badge bg-danger ms-2">{alertasInventario.length}</span>
+            )}
+          </button>
+        </li>
+        <li className="nav-item">
+          <button
+            type="button"
+            className={`nav-link fw-bold ${pestanaActiva === 'pagos' ? 'active text-dark' : 'text-muted'}`}
+            onClick={() => setPestanaActiva('pagos')}
+          >
+            Pagos ({pagos.length})
+          </button>
+        </li>
+        <li className="nav-item">
+          <button
+            type="button"
             className={`nav-link fw-bold ${pestanaActiva === 'categorias' ? 'active text-dark' : 'text-muted'}`}
             onClick={() => setPestanaActiva('categorias')}
           >
@@ -346,6 +558,20 @@ export const Admin = () => {
             onClick={() => setPestanaActiva('ordenes')}
           >
             Órdenes ({boletas.length})
+          </button>
+        </li>
+        <li className="nav-item">
+          <button
+            type="button"
+            className={`nav-link fw-bold ${pestanaActiva === 'devoluciones' ? 'active text-dark' : 'text-muted'}`}
+            onClick={() => setPestanaActiva('devoluciones')}
+          >
+            Devoluciones ({devoluciones.length})
+            {devolucionesPendientes.length > 0 && (
+              <span className="badge bg-warning text-dark ms-2">
+                {devolucionesPendientes.length}
+              </span>
+            )}
           </button>
         </li>
         <li className="nav-item">
@@ -433,7 +659,7 @@ export const Admin = () => {
                         />
                       </div>
                       <div className="col-6">
-                        <label className="form-label small fw-bold">Stock</label>
+                        <label className="form-label small fw-bold">Stock Referencial</label>
                         <input
                           type="number"
                           min="0"
@@ -495,7 +721,7 @@ export const Admin = () => {
 
               <div className="col-lg-8">
                 <div className="card shadow-sm border p-4 bg-white">
-                  <h4 className="fw-bold mb-3 border-bottom pb-2">Inventario Actual</h4>
+                  <h4 className="fw-bold mb-3 border-bottom pb-2">Catálogo de Productos</h4>
                   <div className="table-responsive">
                     <table className="table table-hover align-middle">
                       <thead className="table-dark">
@@ -505,7 +731,7 @@ export const Admin = () => {
                           <th>Producto</th>
                           <th>Categoría</th>
                           <th>Precio</th>
-                          <th>Stock</th>
+                          <th>Stock Ref.</th>
                           <th>Acciones</th>
                         </tr>
                       </thead>
@@ -579,6 +805,309 @@ export const Admin = () => {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== PESTAÑA INVENTARIO ==================== */}
+          {pestanaActiva === 'inventario' && (
+            <div>
+              {alertasInventario.length > 0 && (
+                <div className="alert alert-warning shadow-sm mb-4" role="alert">
+                  <strong>⚠️ Alertas de stock bajo ({alertasInventario.length}):</strong>{' '}
+                  {alertasInventario
+                    .map((a) => `${a.productoId} (${a.talla}/${a.color}: ${a.stockDisponible} disp.)`)
+                    .join(' · ')}
+                </div>
+              )}
+
+              <div className="row g-4">
+                <div className="col-lg-4">
+                  <div className="card shadow-sm border p-4 bg-white">
+                    <h4 className="fw-bold mb-3 border-bottom pb-2">Nueva Variante de Stock</h4>
+                    <form onSubmit={handleCrearVariante}>
+                      <div className="mb-2">
+                        <label className="form-label small fw-bold">Producto</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={formVariante.productoId}
+                          onChange={(e) =>
+                            setFormVariante({ ...formVariante, productoId: e.target.value })
+                          }
+                          required
+                        >
+                          {productos.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.id} - {p.nombre}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="row g-2 mb-2">
+                        <div className="col-6">
+                          <label className="form-label small fw-bold">Talla</label>
+                          <select
+                            className="form-select form-select-sm"
+                            value={formVariante.talla}
+                            onChange={(e) =>
+                              setFormVariante({ ...formVariante, talla: e.target.value })
+                            }
+                          >
+                            <option value="S">S</option>
+                            <option value="M">M</option>
+                            <option value="L">L</option>
+                            <option value="XL">XL</option>
+                            <option value="UNICO">UNICO</option>
+                          </select>
+                        </div>
+                        <div className="col-6">
+                          <label className="form-label small fw-bold">Color</label>
+                          <input
+                            type="text"
+                            className="form-control form-control-sm"
+                            placeholder="Ej: NEGRO o UNICO"
+                            value={formVariante.color}
+                            onChange={(e) =>
+                              setFormVariante({ ...formVariante, color: e.target.value })
+                            }
+                            required
+                          />
+                        </div>
+                      </div>
+                      <div className="row g-2 mb-3">
+                        <div className="col-6">
+                          <label className="form-label small fw-bold">Stock Inicial</label>
+                          <input
+                            type="number"
+                            min="0"
+                            className="form-control form-control-sm"
+                            value={formVariante.stockInicial}
+                            onChange={(e) =>
+                              setFormVariante({ ...formVariante, stockInicial: e.target.value })
+                            }
+                            required
+                          />
+                        </div>
+                        <div className="col-6">
+                          <label className="form-label small fw-bold">Stock Mínimo</label>
+                          <input
+                            type="number"
+                            min="0"
+                            className="form-control form-control-sm"
+                            value={formVariante.stockMinimo}
+                            onChange={(e) =>
+                              setFormVariante({ ...formVariante, stockMinimo: e.target.value })
+                            }
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        className="btn btn-dark btn-sm w-100 fw-bold py-2"
+                        disabled={guardando}
+                      >
+                        Registrar Variante
+                      </button>
+                    </form>
+                  </div>
+                </div>
+
+                <div className="col-lg-8">
+                  <div className="card shadow-sm border p-4 bg-white">
+                    <h4 className="fw-bold mb-3 border-bottom pb-2">
+                      Existencias por Talla y Color (MS Inventario)
+                    </h4>
+                    <div className="table-responsive">
+                      <table className="table table-hover align-middle mb-0">
+                        <thead className="table-dark">
+                          <tr>
+                            <th>Producto</th>
+                            <th>Talla</th>
+                            <th>Color</th>
+                            <th>Disponible</th>
+                            <th>Reservado</th>
+                            <th>Mínimo</th>
+                            <th>Ajuste Rápido</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {inventario.length === 0 ? (
+                            <tr>
+                              <td colSpan="7" className="text-center text-muted py-4">
+                                No hay variantes registradas o el microservicio de inventario (8083) no está disponible.
+                              </td>
+                            </tr>
+                          ) : (
+                            inventario.map((item) => (
+                              <tr key={item.id}>
+                                <td className="fw-bold">{item.productoId}</td>
+                                <td>{item.talla}</td>
+                                <td>{item.color}</td>
+                                <td>
+                                  <span
+                                    className={`badge ${
+                                      item.alertaStockBajo ? 'bg-danger' : 'bg-success'
+                                    }`}
+                                  >
+                                    {item.stockDisponible} unid.
+                                  </span>
+                                </td>
+                                <td>{item.stockReservado}</td>
+                                <td className="text-muted small">{item.stockMinimo}</td>
+                                <td>
+                                  <div className="d-flex gap-1 align-items-center">
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      className="form-control form-control-sm"
+                                      style={{ width: '65px' }}
+                                      value={ajustesCantidad[item.id] ?? 1}
+                                      onChange={(e) =>
+                                        setAjustesCantidad({
+                                          ...ajustesCantidad,
+                                          [item.id]: e.target.value,
+                                        })
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-success btn-sm fw-bold"
+                                      title="Registrar entrada de stock"
+                                      onClick={() => handleAjustarStock(item.id, 'ENTRADA')}
+                                      disabled={guardando}
+                                    >
+                                      +
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-outline-danger btn-sm fw-bold"
+                                      title="Registrar salida de stock"
+                                      onClick={() => handleAjustarStock(item.id, 'SALIDA')}
+                                      disabled={guardando}
+                                    >
+                                      -
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== PESTAÑA PAGOS ==================== */}
+          {pestanaActiva === 'pagos' && (
+            <div>
+              {resumenPagos && (
+                <div className="row g-3 mb-4">
+                  <div className="col-sm-6 col-lg-3">
+                    <div className="card border-0 shadow-sm p-3 bg-white">
+                      <span className="text-muted small fw-bold">Recaudado Aprobado</span>
+                      <h4 className="fw-bold text-success mb-0">
+                        ${Number(resumenPagos.totalRecaudado || 0).toLocaleString('es-CL')}
+                      </h4>
+                    </div>
+                  </div>
+                  <div className="col-sm-6 col-lg-3">
+                    <div className="card border-0 shadow-sm p-3 bg-white">
+                      <span className="text-muted small fw-bold">Total Reembolsado</span>
+                      <h4 className="fw-bold text-danger mb-0">
+                        ${Number(resumenPagos.totalReembolsado || 0).toLocaleString('es-CL')}
+                      </h4>
+                    </div>
+                  </div>
+                  <div className="col-sm-6 col-lg-3">
+                    <div className="card border-0 shadow-sm p-3 bg-white">
+                      <span className="text-muted small fw-bold">Ingreso Neto</span>
+                      <h4 className="fw-bold text-dark mb-0">
+                        ${Number(resumenPagos.ingresoNeto || 0).toLocaleString('es-CL')}
+                      </h4>
+                    </div>
+                  </div>
+                  <div className="col-sm-6 col-lg-3">
+                    <div className="card border-0 shadow-sm p-3 bg-white">
+                      <span className="text-muted small fw-bold">Transacciones (Aprob / Rech)</span>
+                      <h4 className="fw-bold mb-0">
+                        {resumenPagos.cantidadAprobados} / {resumenPagos.cantidadRechazados}
+                      </h4>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="card shadow-sm border p-4 bg-white">
+                <h4 className="fw-bold mb-3 border-bottom pb-2">
+                  Historial de Transacciones (MS Pagos)
+                </h4>
+                <div className="table-responsive">
+                  <table className="table table-hover align-middle mb-0">
+                    <thead className="table-dark">
+                      <tr>
+                        <th>Transacción</th>
+                        <th>Boleta</th>
+                        <th>Cliente</th>
+                        <th>Método</th>
+                        <th>Monto</th>
+                        <th>Estado</th>
+                        <th>Fecha</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagos.length === 0 ? (
+                        <tr>
+                          <td colSpan="7" className="text-center text-muted py-4">
+                            No hay pagos registrados o el microservicio de pagos (8084) no está disponible.
+                          </td>
+                        </tr>
+                      ) : (
+                        pagos.map((p) => (
+                          <tr key={p.id}>
+                            <td className="fw-bold font-monospace">{p.codigoTransaccion}</td>
+                            <td>
+                              {p.boletaId ? (
+                                <Link to={`/ordenes/${p.boletaId}`} className="fw-bold">
+                                  #{p.boletaId}
+                                </Link>
+                              ) : (
+                                <span className="text-muted small">Sin boleta</span>
+                              )}
+                            </td>
+                            <td className="small">{p.usuarioCorreo}</td>
+                            <td className="small">
+                              {p.metodoPago}
+                              {p.ultimosDigitos ? ` (**** ${p.ultimosDigitos})` : ''}
+                            </td>
+                            <td className="fw-bold">${p.monto.toLocaleString('es-CL')}</td>
+                            <td>
+                              <span
+                                className={`badge ${
+                                  p.estado === 'APROBADO'
+                                    ? 'bg-success'
+                                    : p.estado === 'REEMBOLSADO'
+                                    ? 'bg-warning text-dark'
+                                    : 'bg-danger'
+                                }`}
+                              >
+                                {p.estado}
+                              </span>
+                            </td>
+                            <td className="small">
+                              {new Date(p.fechaCreacion).toLocaleString('es-CL')}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
@@ -716,27 +1245,229 @@ export const Admin = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {boletas.map((b) => (
-                      <tr key={b.id}>
-                        <td className="fw-bold">#{b.id}</td>
-                        <td className="small">{new Date(b.fecha).toLocaleString('es-CL')}</td>
-                        <td>
-                          {b.usuarioNombre} <small className="text-muted">({b.usuarioCorreo})</small>
-                        </td>
-                        <td className="fw-bold">${b.total.toLocaleString('es-CL')}</td>
-                        <td>
-                          <span className="badge bg-dark">{b.estado}</span>
-                        </td>
-                        <td>
-                          <Link
-                            to={`/ordenes/${b.id}`}
-                            className="btn btn-sm btn-outline-dark fw-bold"
-                          >
-                            Gestionar
-                          </Link>
+                    {boletas.map((b) => {
+                      const devAsociada = devoluciones
+                        .filter((d) => Number(d.pedidoId) === Number(b.id))
+                        .sort((x, y) => Number(y.id) - Number(x.id))[0];
+
+                      return (
+                        <tr key={b.id}>
+                          <td className="fw-bold">#{b.id}</td>
+                          <td className="small">{new Date(b.fecha).toLocaleString('es-CL')}</td>
+                          <td>
+                            {b.usuarioNombre} <small className="text-muted">({b.usuarioCorreo})</small>
+                          </td>
+                          <td className="fw-bold">${b.total.toLocaleString('es-CL')}</td>
+                          <td>
+                            <span className="badge bg-dark">{b.estado}</span>
+                            {devAsociada && (
+                              <span
+                                className={`badge ms-1 ${
+                                  BADGE_DEVOLUCION[devAsociada.estado] || 'bg-secondary'
+                                }`}
+                              >
+                                {ETIQUETAS_ESTADO_DEVOLUCION[devAsociada.estado] ||
+                                  devAsociada.estado}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <Link
+                              to={`/ordenes/${b.id}`}
+                              className="btn btn-sm btn-outline-dark fw-bold"
+                            >
+                              Gestionar
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== PESTAÑA DEVOLUCIONES ==================== */}
+          {pestanaActiva === 'devoluciones' && (
+            <div className="card shadow-sm border p-4 bg-white">
+              <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 border-bottom pb-3">
+                <div>
+                  <h4 className="fw-bold mb-0">Solicitudes de Devolución (MS Devoluciones)</h4>
+                  <small className="text-muted">
+                    Revisa y aprueba o rechaza las devoluciones solicitadas por los clientes.
+                  </small>
+                </div>
+
+                <div className="d-flex align-items-center gap-2">
+                  <label htmlFor="filtroDevAdmin" className="small fw-bold mb-0">
+                    Filtrar:
+                  </label>
+                  <select
+                    id="filtroDevAdmin"
+                    className="form-select form-select-sm w-auto"
+                    value={filtroEstadoDevolucion}
+                    onChange={(e) => setFiltroEstadoDevolucion(e.target.value)}
+                  >
+                    <option value="TODOS">Todas ({devoluciones.length})</option>
+                    <option value={ESTADOS_DEVOLUCION.SOLICITADA}>En espera de aprobación</option>
+                    <option value={ESTADOS_DEVOLUCION.EN_REVISION}>En revisión</option>
+                    <option value={ESTADOS_DEVOLUCION.APROBADA}>Aprobadas</option>
+                    <option value={ESTADOS_DEVOLUCION.RECHAZADA}>Rechazadas</option>
+                    <option value={ESTADOS_DEVOLUCION.FINALIZADA}>Finalizadas</option>
+                    <option value={ESTADOS_DEVOLUCION.CANCELADA}>Canceladas</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="table-responsive">
+                <table className="table table-hover align-middle mb-0">
+                  <thead className="table-dark">
+                    <tr>
+                      <th>ID</th>
+                      <th>Boleta</th>
+                      <th>Cliente</th>
+                      <th>Motivo y Prendas</th>
+                      <th>Monto</th>
+                      <th>Fecha</th>
+                      <th>Estado</th>
+                      <th>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {devolucionesFiltradas.length === 0 ? (
+                      <tr>
+                        <td colSpan="8" className="text-center text-muted py-4">
+                          No hay solicitudes de devolución registradas con este filtro.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      devolucionesFiltradas.map((dev) => {
+                        const pendiente =
+                          dev.estado === ESTADOS_DEVOLUCION.SOLICITADA ||
+                          dev.estado === ESTADOS_DEVOLUCION.EN_REVISION;
+
+                        const motivoTexto =
+                          MOTIVOS_DEVOLUCION.find((m) => m.value === dev.motivo)?.label ||
+                          dev.motivo;
+
+                        return (
+                          <tr key={dev.id}>
+                            <td className="fw-bold">#{dev.id}</td>
+                            <td>
+                              <Link to={`/ordenes/${dev.pedidoId}`} className="fw-bold">
+                                #{dev.pedidoId}
+                              </Link>
+                            </td>
+                            <td className="small">{dev.usuarioEmail}</td>
+                            <td>
+                              <div className="fw-bold small">
+                                {dev.tipoDevolucion.replace('_', ' ')} — {motivoTexto}
+                              </div>
+                              {dev.descripcion && (
+                                <div className="text-muted small fst-italic">
+                                  "{dev.descripcion}"
+                                </div>
+                              )}
+                              {Array.isArray(dev.detalles) && dev.detalles.length > 0 && (
+                                <div className="small text-muted mt-1">
+                                  {dev.detalles
+                                    .map(
+                                      (det) =>
+                                        `${det.nombreProducto || det.productoId} x${det.cantidad}${
+                                          det.tallaSolicitada
+                                            ? ` (Cambio talla: ${det.tallaSolicitada})`
+                                            : ''
+                                        }`
+                                    )
+                                    .join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="fw-bold">
+                              ${Number(dev.montoTotal || 0).toLocaleString('es-CL')}
+                            </td>
+                            <td className="small">
+                              {new Date(dev.fechaSolicitud).toLocaleString('es-CL')}
+                            </td>
+                            <td>
+                              <span
+                                className={`badge ${
+                                  BADGE_DEVOLUCION[dev.estado] || 'bg-secondary'
+                                }`}
+                              >
+                                {ETIQUETAS_ESTADO_DEVOLUCION[dev.estado] || dev.estado}
+                              </span>
+                            </td>
+                            <td>
+                              {pendiente ? (
+                                rechazandoDevolucionId === dev.id ? (
+                                  <div style={{ minWidth: '210px' }}>
+                                    <input
+                                      type="text"
+                                      className="form-control form-control-sm mb-1"
+                                      placeholder="Motivo del rechazo..."
+                                      value={motivoRechazo}
+                                      onChange={(e) => setMotivoRechazo(e.target.value)}
+                                    />
+                                    <div className="d-flex gap-1">
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger btn-sm fw-bold"
+                                        onClick={() => handleConfirmarRechazoDevolucion(dev)}
+                                        disabled={guardando}
+                                      >
+                                        Confirmar
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary btn-sm"
+                                        onClick={() => {
+                                          setRechazandoDevolucionId(null);
+                                          setMotivoRechazo('');
+                                        }}
+                                        disabled={guardando}
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="d-flex flex-wrap gap-1">
+                                    <button
+                                      type="button"
+                                      className="btn btn-success btn-sm fw-bold"
+                                      onClick={() => handleAprobarDevolucion(dev)}
+                                      disabled={guardando}
+                                    >
+                                      Aprobar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger btn-sm fw-bold"
+                                      onClick={() => {
+                                        setRechazandoDevolucionId(dev.id);
+                                        setMotivoRechazo('');
+                                      }}
+                                      disabled={guardando}
+                                    >
+                                      Rechazar
+                                    </button>
+                                  </div>
+                                )
+                              ) : (
+                                <Link
+                                  to={`/ordenes/${dev.pedidoId}`}
+                                  className="btn btn-sm btn-outline-dark"
+                                >
+                                  Ver boleta
+                                </Link>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>

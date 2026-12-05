@@ -1,13 +1,18 @@
 import api from './api';
 
 export const boletaService = {
-  async crear(items) {
+  async crear(items, datosPago = {}) {
     const payload = {
       items: items.map((item) => ({
         productoId: item.productoId,
         talla: item.talla,
+        color: item.color || 'UNICO',
         cantidad: item.cantidad,
       })),
+      metodoPago: datosPago.metodoPago || 'WEBPAY',
+      ultimosDigitos: datosPago.ultimosDigitos || null,
+      cvv: datosPago.cvv || null,
+      forzarRechazo: Boolean(datosPago.forzarRechazo),
     };
     const { data } = await api.post('/ventas', payload);
     return data;
@@ -34,12 +39,7 @@ export const boletaService = {
   },
 
   async devolver(id) {
-    const { data } = await api.patch(`/ventas/${id}/devolver`);
-    return data;
-  },
-
-  async obtenerReporte() {
-    const { data } = await api.get('/ventas/reporte');
+    const { data } = await api.post(`/ventas/${id}/devolver`);
     return data;
   },
 

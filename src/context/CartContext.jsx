@@ -18,26 +18,36 @@ export const CartProvider = ({ children }) => {
     localStorage.setItem(STORAGE_CARRITO_KEY, JSON.stringify(carrito));
   }, [carrito]);
 
-  const agregarAlCarrito = (producto, cantidad, talla) => {
+  const agregarAlCarrito = (producto, cantidad, talla, color = 'UNICO', stockVariante = null) => {
     const cantNumerica = parseInt(cantidad, 10);
     if (isNaN(cantNumerica) || cantNumerica <= 0) {
       return false;
     }
 
+    const colorNorm = (color || 'UNICO').toUpperCase();
+
     const indexExistente = carrito.findIndex(
-      (item) => item.productoId === producto.id && item.talla === talla
+      (item) =>
+        item.productoId === producto.id &&
+        item.talla === talla &&
+        (item.color || 'UNICO') === colorNorm
     );
 
     const cantidadYaEnCarrito =
       indexExistente > -1 ? carrito[indexExistente].cantidad : 0;
 
-    if (typeof producto.stock === 'number' && cantidadYaEnCarrito + cantNumerica > producto.stock) {
+    const stockMax = typeof stockVariante === 'number' ? stockVariante : producto.stock;
+
+    if (typeof stockMax === 'number' && cantidadYaEnCarrito + cantNumerica > stockMax) {
       return false;
     }
 
     setCarrito((prev) => {
       const idx = prev.findIndex(
-        (item) => item.productoId === producto.id && item.talla === talla
+        (item) =>
+          item.productoId === producto.id &&
+          item.talla === talla &&
+          (item.color || 'UNICO') === colorNorm
       );
 
       if (idx > -1) {
@@ -59,6 +69,7 @@ export const CartProvider = ({ children }) => {
           imagen: producto.imagen,
           precio: producto.precio,
           talla,
+          color: colorNorm,
           cantidad: cantNumerica,
           subtotal: producto.precio * cantNumerica,
         },

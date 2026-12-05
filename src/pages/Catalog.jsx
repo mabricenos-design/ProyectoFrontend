@@ -1,50 +1,76 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { productoService } from '../services/productoService';
 import { categoriaService } from '../services/categoriaService';
+import { inventarioService } from '../services/inventarioService';
 import { extraerMensajeError } from '../services/api';
 
 export const Catalog = () => {
   const [productos, setProductos] = useState([]);
   const [categorias, setCategorias] = useState([]);
-  const [categoriaActiva, setCategoriaActiva] = useState(null);
+  const [stockPorProducto, setStockPorProducto] = useState({});
+  const [categoriaActiva, setCategoriaActiva] = useState('Todas');
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    categoriaService
-      .listar()
-      .then(setCategorias)
-      .catch(() => {
-        // Si falla categorías, se sigue mostrando el catálogo general
-      });
-  }, []);
-
-  useEffect(() => {
     let activo = true;
 
-    const cargarProductos = async () => {
+    const cargarDatos = async () => {
       try {
         setCargando(true);
-        const data = await productoService.listar(categoriaActiva);
-        if (activo) {
-          setProductos(data);
-          setError('');
+        const [prodsRes, catsRes, invRes] = await Promise.allSettled([
+          productoService.listar(),
+          categoriaService.listar(),
+          inventarioService.listar(),
+        ]);
+
+        if (!activo) return;
+
+        if (prodsRes.status === 'rejected') {
+          setError(extraerMensajeError(prodsRes.reason, 'No se pudo cargar el catálogo.'));
+          return;
         }
-      } catch (err) {
-        if (activo) {
-          setError(extraerMensajeError(err, 'No se pudo cargar el catálogo de productos.'));
+
+        setProductos(prodsRes.value);
+        if (catsRes.status === 'fulfilled') {
+          setCategorias(catsRes.value);
         }
+
+        if (invRes.status === 'fulfilled' && Array.isArray(invRes.value)) {
+          const mapaStock = {};
+          for (const item of invRes.value) {
+            mapaStock[item.productoId] =
+              (mapaStock[item.productoId] || 0) + Number(item.stockDisponible || 0);
+          }
+          setStockPorProducto(mapaStock);
+        }
+
+        setError('');
       } finally {
         if (activo) setCargando(false);
       }
     };
 
-    cargarProductos();
+    cargarDatos();
     return () => {
       activo = false;
     };
-  }, [categoriaActiva]);
+  }, []);
+
+  const productosFiltrados = useMemo(() => {
+    if (categoriaActiva === 'Todas') return productos;
+    return productos.filter(
+      (p) => p.categoriaNombre?.toUpperCase() === categoriaActiva.toUpperCase()
+    );
+  }, [productos, categoriaActiva]);
+
+  const obtenerStockReal = (prod) => {
+    if (Object.prototype.hasOwnProperty.call(stockPorProducto, prod.id)) {
+      return stockPorProducto[prod.id];
+    }
+    return prod.stock;
+  };
 
   return (
     <main className="container my-5">
@@ -53,89 +79,73 @@ export const Catalog = () => {
         <h2 className="fw-bold">Catálogo de Productos</h2>
       </div>
 
-      {/* Filtro por categoría */}
-      {categorias.length > 0 && (
-        <div className="d-flex justify-content-center flex-wrap gap-2 mb-4">
+      {/* Filtros por categoría */}
+      <div className="d-flex justify-content-center flex-wrap gap-2 mb-4">
+        <button
+          type="button"
+          className={`btn btn-sm fw-bold ${
+            categoriaActiva === 'Todas' ? 'btn-dark' : 'btn-outline-dark'
+          }`}
+          onClick={() => setCategoriaActiva('Todas')}
+        >
+          Todas
+        </button>
+        {categorias.map((cat) => (
           <button
+            key={cat.id}
             type="button"
             className={`btn btn-sm fw-bold ${
-              categoriaActiva === null ? 'btn-dark' : 'btn-outline-dark'
+              categoriaActiva === cat.nombre ? 'btn-dark' : 'btn-outline-dark'
             }`}
-            onClick={() => setCategoriaActiva(null)}
+            onClick={() => setCategoriaActiva(cat.nombre)}
           >
-            Todas
+            {cat.nombre}
           </button>
-          {categorias.map((cat) => (
-            <button
-              type="button"
-              key={cat.id}
-              className={`btn btn-sm fw-bold ${
-                categoriaActiva === cat.id ? 'btn-dark' : 'btn-outline-dark'
-              }`}
-              onClick={() => setCategoriaActiva(cat.id)}
-            >
-              {cat.nombre}
-            </button>
-          ))}
-        </div>
-      )}
+        ))}
+      </div>
 
-      {cargando && (
+      {cargando ? (
         <div className="text-center py-5">
-          <div className="spinner-border text-dark" role="status">
-            <span className="visually-hidden">Cargando catálogo...</span>
-          </div>
-          <p className="text-muted mt-2">Cargando catálogo...</p>
+          <div className="spinner-border text-dark" role="status" />
         </div>
-      )}
-
-      {error && (
-        <div className="alert alert-danger text-center" role="alert">
-          {error}
-        </div>
-      )}
-
-      {!cargando && !error && productos.length === 0 && (
-        <div className="alert alert-light border text-center">
-          No hay productos disponibles en esta categoría.
-        </div>
-      )}
-
-      {!cargando && !error && productos.length > 0 && (
+      ) : error ? (
+        <div className="alert alert-danger text-center">{error}</div>
+      ) : (
         <div className="row g-4">
-          {productos.map((prod) => (
-            <div className="col-md-6 col-lg-3" key={prod.id}>
-              <div className="card h-100 border shadow-sm p-2">
-                <img
-                  src={prod.imagen}
-                  className="card-img-top rounded"
-                  alt={prod.nombre}
-                  style={{ height: '240px', objectFit: 'cover' }}
-                />
-                <div className="card-body d-flex flex-column justify-content-between">
-                  <div>
-                    <span className="text-warning fw-bold small text-uppercase">
+          {productosFiltrados.map((prod) => {
+            const stockReal = obtenerStockReal(prod);
+            return (
+              <div key={prod.id} className="col-sm-6 col-md-4 col-lg-3">
+                <div className="card h-100 border-0 shadow-sm">
+                  <img
+                    src={prod.imagen}
+                    alt={prod.nombre}
+                    className="card-img-top"
+                    style={{ height: '240px', objectFit: 'cover' }}
+                  />
+                  <div className="card-body d-flex flex-column">
+                    <span className="text-warning fw-bold small text-uppercase mb-1">
                       {prod.categoriaNombre}
                     </span>
-                    <h5 className="card-title fw-bold my-2">{prod.nombre}</h5>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
+                    <h6 className="fw-bold mb-2">{prod.nombre}</h6>
+                    <div className="d-flex justify-content-between align-items-center mb-3 mt-auto">
                       <strong className="fs-5">${prod.precio.toLocaleString('es-CL')}</strong>
                       <span
                         className={`badge border ${
-                          prod.stock > 0 ? 'bg-light text-dark' : 'bg-danger text-white'
+                          stockReal > 0 ? 'bg-light text-dark' : 'bg-danger text-white'
                         }`}
                       >
-                        {prod.stock > 0 ? `Stock: ${prod.stock}` : 'Agotado'}
+                        Stock total: {stockReal}
                       </span>
                     </div>
+                    <Link to={`/detalle/${prod.id}`} className="btn btn-dark btn-sm fw-bold w-100">
+                      Ver detalle
+                    </Link>
                   </div>
-                  <Link to={`/detalle/${prod.id}`} className="btn btn-dark w-100 fw-bold">
-                    Ver detalle
-                  </Link>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </main>

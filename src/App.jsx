@@ -84,7 +84,7 @@ export function App() {
                   }
                 />
 
-                {/* Rutas de gestión de órdenes (ADMIN y VENDEDOR) */}
+                {/* Rutas de gestión de órdenes */}
                 <Route
                   path="/ordenes"
                   element={
@@ -96,7 +96,7 @@ export function App() {
                 <Route
                   path="/ordenes/:id"
                   element={
-                    <RutaProtegida roles={['ADMIN', 'VENDEDOR']}>
+                    <RutaProtegida roles={['ADMIN', 'VENDEDOR', 'CLIENTE']}>
                       <OrderDetail />
                     </RutaProtegida>
                   }

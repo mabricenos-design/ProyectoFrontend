@@ -1,93 +1,229 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useParams, Link } from 'react-router-dom';
 import { boletaService } from '../services/boletaService';
+import { pagoService } from '../services/pagoService';
+import {
+  envioService,
+  ESTADOS_ENVIO,
+  ETIQUETAS_ESTADO_ENVIO,
+} from '../services/envioService';
+import {
+  devolucionService,
+  TIPOS_DEVOLUCION,
+  MOTIVOS_DEVOLUCION,
+  ESTADOS_DEVOLUCION,
+  ETIQUETAS_ESTADO_DEVOLUCION,
+} from '../services/devolucionService';
 import { extraerMensajeError } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
-const BADGE_ESTADO = {
+const BADGE_ESTADO_ENVIO = {
   PENDIENTE: 'bg-warning text-dark',
-  PAGADA: 'bg-success text-white',
-  ENVIADA: 'bg-info text-dark',
-  ENTREGADA: 'bg-primary text-white',
-  CANCELADA: 'bg-danger text-white',
-  DEVUELTA: 'bg-warning text-dark',
+  EN_PREPARACION: 'bg-info text-dark',
+  DESPACHADO: 'bg-primary text-white',
+  EN_TRANSITO: 'bg-primary text-white',
+  ENTREGADO: 'bg-success text-white',
 };
 
-const ESTADOS_DISPONIBLES = ['PENDIENTE', 'PAGADA', 'ENVIADA', 'ENTREGADA', 'CANCELADA'];
+function formatearFechaLocal(fechaIso) {
+  if (!fechaIso) return '—';
+  return new Date(`${fechaIso}T12:00:00`).toLocaleDateString('es-CL');
+}
 
 export const OrderDetail = () => {
   const { id } = useParams();
-  const navigate = useNavigate();
   const { rol } = useAuth();
 
   const [boleta, setBoleta] = useState(null);
-  const [nuevoEstado, setNuevoEstado] = useState('');
+  const [pago, setPago] = useState(null);
+  const [envio, setEnvio] = useState(null);
+  const [devolucion, setDevolucion] = useState(null);
   const [cargando, setCargando] = useState(true);
-  const [guardando, setGuardando] = useState(false);
-  const [confirmarEliminar, setConfirmarEliminar] = useState(false);
+  const [procesando, setProcesando] = useState(false);
   const [error, setError] = useState('');
-  const [mensajeExito, setMensajeExito] = useState('');
+  const [feedback, setFeedback] = useState({ tipo: '', texto: '' });
+
+  // Formulario de solicitud para CLIENTE
+  const [mostrarForm, setMostrarForm] = useState(false);
+  const [motivo, setMotivo] = useState(MOTIVOS_DEVOLUCION[0].value);
+  const [descripcion, setDescripcion] = useState('');
 
   const esAdmin = rol === 'ADMIN';
+  const esCliente = rol === 'CLIENTE';
+  const esStaff = rol === 'ADMIN' || rol === 'VENDEDOR';
+  const rutaVolver = esCliente ? '/estado-pedido' : esAdmin ? '/admin' : '/ordenes';
+
+  const cargarDetalle = useCallback(async () => {
+    try {
+      setCargando(true);
+      const [boletaRes, pagoRes, envioRes, devRes] = await Promise.allSettled([
+        boletaService.buscarPorId(id),
+        pagoService.buscarPorBoleta(id),
+        envioService.buscarPorBoleta(id),
+        esAdmin ? devolucionService.listarTodas() : devolucionService.listarMisDevoluciones(),
+      ]);
+
+      if (boletaRes.status === 'rejected') {
+        setError(extraerMensajeError(boletaRes.reason, 'No se pudo cargar la orden.'));
+        return;
+      }
+
+      setBoleta(boletaRes.value);
+      setError('');
+
+      if (pagoRes.status === 'fulfilled') {
+        setPago(pagoRes.value);
+      } else {
+        setPago(null);
+      }
+
+      if (envioRes.status === 'fulfilled') {
+        setEnvio(envioRes.value);
+      } else {
+        setEnvio(null);
+      }
+
+      if (devRes.status === 'fulfilled') {
+        const raw = devRes.value;
+        const lista = Array.isArray(raw) ? raw : raw?.content || [];
+        const asociadas = lista
+          .filter((d) => Number(d.pedidoId) === Number(id))
+          .sort((a, b) => Number(b.id) - Number(a.id));
+        setDevolucion(asociadas[0] || null);
+      } else {
+        setDevolucion(null);
+      }
+    } finally {
+      setCargando(false);
+    }
+  }, [id, esAdmin]);
 
   useEffect(() => {
-    let activo = true;
-
-    const cargarDetalle = async () => {
-      try {
-        setCargando(true);
-        const data = await boletaService.buscarPorId(id);
-        if (activo) {
-          setBoleta(data);
-          setNuevoEstado(data.estado);
-          setError('');
-        }
-      } catch (err) {
-        if (activo) {
-          setError(extraerMensajeError(err, 'No se pudo cargar el detalle de la boleta.'));
-        }
-      } finally {
-        if (activo) setCargando(false);
-      }
-    };
-
     cargarDetalle();
-    return () => {
-      activo = false;
-    };
-  }, [id]);
+  }, [cargarDetalle]);
 
-  const handleActualizarEstado = async (e) => {
-    e.preventDefault();
-    setError('');
-    setMensajeExito('');
-
+  const handleActualizarEstadoEnvio = async (nuevoEstado) => {
+    if (!envio || nuevoEstado === envio.estado) return;
     try {
-      setGuardando(true);
-      const actualizada = await boletaService.cambiarEstado(boleta.id, nuevoEstado);
-      setBoleta(actualizada);
-      setMensajeExito(
-        nuevoEstado === 'CANCELADA'
-          ? 'Boleta cancelada y stock repuesto automáticamente en el inventario.'
-          : `Estado actualizado correctamente a ${actualizada.estado}.`
-      );
+      setProcesando(true);
+      setFeedback({ tipo: '', texto: '' });
+      const actualizado = await envioService.actualizarEstado(envio.id, nuevoEstado);
+      setEnvio(actualizado);
+      setFeedback({
+        tipo: 'success',
+        texto: `Estado de envío actualizado a "${ETIQUETAS_ESTADO_ENVIO[nuevoEstado] || nuevoEstado}".`,
+      });
     } catch (err) {
-      setError(extraerMensajeError(err, 'No se pudo actualizar el estado de la boleta.'));
+      setFeedback({
+        tipo: 'danger',
+        texto: extraerMensajeError(err, 'No se pudo actualizar el estado del envío.'),
+      });
     } finally {
-      setGuardando(false);
+      setProcesando(false);
     }
   };
 
-  const handleEliminarBoleta = async () => {
+  const handleCancelarBoleta = async () => {
     try {
-      setGuardando(true);
-      await boletaService.eliminar(boleta.id);
-      navigate('/ordenes', { replace: true });
+      setProcesando(true);
+      setFeedback({ tipo: '', texto: '' });
+      await boletaService.cambiarEstado(id, 'CANCELADA');
+      setFeedback({
+        tipo: 'success',
+        texto: 'Orden cancelada. El stock fue repuesto y el pago fue reembolsado automáticamente.',
+      });
+      await cargarDetalle();
     } catch (err) {
-      setError(extraerMensajeError(err, 'No se pudo eliminar la boleta.'));
-      setConfirmarEliminar(false);
+      setFeedback({
+        tipo: 'danger',
+        texto: extraerMensajeError(err, 'No se pudo cancelar la orden.'),
+      });
     } finally {
-      setGuardando(false);
+      setProcesando(false);
+    }
+  };
+
+  const handleCrearSolicitudDevolucion = async (e) => {
+    e.preventDefault();
+    try {
+      setProcesando(true);
+      setFeedback({ tipo: '', texto: '' });
+      await devolucionService.crear({
+        pedidoId: boleta.id,
+        tipoDevolucion: TIPOS_DEVOLUCION.REEMBOLSO_TOTAL,
+        motivo,
+        descripcion,
+        detalles: boleta.detalles.map((det) => ({
+          detallePedidoId: det.id,
+          cantidad: det.cantidad,
+          tallaSolicitada: null,
+        })),
+      });
+      setMostrarForm(false);
+      setFeedback({
+        tipo: 'success',
+        texto:
+          'Solicitud de devolución enviada. Quedó en espera de aprobación por un administrador.',
+      });
+      await cargarDetalle();
+    } catch (err) {
+      setFeedback({
+        tipo: 'danger',
+        texto: extraerMensajeError(err, 'No se pudo registrar la solicitud de devolución.'),
+      });
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  const handleAprobarDevolucion = async () => {
+    if (!devolucion) return;
+    try {
+      setProcesando(true);
+      setFeedback({ tipo: '', texto: '' });
+      await devolucionService.aprobarSolicitud(
+        devolucion,
+        'Solicitud de devolución aprobada por administrador'
+      );
+      setFeedback({
+        tipo: 'success',
+        texto: 'Solicitud de devolución aprobada correctamente.',
+      });
+      await cargarDetalle();
+    } catch (err) {
+      setFeedback({
+        tipo: 'danger',
+        texto: extraerMensajeError(err, 'No se pudo aprobar la devolución.'),
+      });
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  const handleRechazarDevolucion = async () => {
+    if (!devolucion) return;
+    const motivoRechazo = window.prompt('Indica el motivo del rechazo de la devolución:');
+    if (motivoRechazo === null) return;
+    if (!motivoRechazo.trim()) {
+      setFeedback({ tipo: 'warning', texto: 'Debes indicar un motivo para rechazar.' });
+      return;
+    }
+    try {
+      setProcesando(true);
+      setFeedback({ tipo: '', texto: '' });
+      await devolucionService.rechazarSolicitud(devolucion, motivoRechazo);
+      setFeedback({
+        tipo: 'info',
+        texto: 'La solicitud de devolución fue rechazada.',
+      });
+      await cargarDetalle();
+    } catch (err) {
+      setFeedback({
+        tipo: 'danger',
+        texto: extraerMensajeError(err, 'No se pudo rechazar la devolución.'),
+      });
+    } finally {
+      setProcesando(false);
     }
   };
 
@@ -99,218 +235,363 @@ export const OrderDetail = () => {
     );
   }
 
-  if (error && !boleta) {
+  if (error || !boleta) {
     return (
       <main className="container my-5">
-        <div className="alert alert-danger" role="alert">
-          {error}
-        </div>
-        <Link to="/ordenes" className="btn btn-dark fw-bold">
-          ← Volver a órdenes
+        <div className="alert alert-danger">{error || 'Orden no encontrada.'}</div>
+        <Link to={rutaVolver} className="btn btn-dark fw-bold">
+          ← Volver
         </Link>
       </main>
     );
   }
 
-  const esEstadoFinal = boleta.estado === 'CANCELADA' || boleta.estado === 'DEVUELTA';
+  const devolucionPendienteAdmin =
+    esAdmin &&
+    devolucion &&
+    (devolucion.estado === ESTADOS_DEVOLUCION.SOLICITADA ||
+      devolucion.estado === ESTADOS_DEVOLUCION.EN_REVISION);
+
+  const tieneDevolucionActiva =
+    devolucion &&
+    devolucion.estado !== ESTADOS_DEVOLUCION.RECHAZADA &&
+    devolucion.estado !== ESTADOS_DEVOLUCION.CANCELADA;
+
+  const puedeCancelar = esStaff && boleta.estado !== 'CANCELADA' && boleta.estado !== 'DEVUELTA';
+  const puedeSolicitarDevolucion =
+    esCliente &&
+    (boleta.estado === 'PAGADA' || boleta.estado === 'ENTREGADA') &&
+    !tieneDevolucionActiva;
 
   return (
     <main className="container my-5">
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
         <div>
-          <span className="text-warning fw-bold text-uppercase small">DETALLE DE ORDEN</span>
+          <span className="text-warning fw-bold text-uppercase small">DETALLE DE COMPRA</span>
           <h2 className="fw-bold mb-0">Boleta #{boleta.id}</h2>
         </div>
-        <Link to="/ordenes" className="btn btn-outline-dark fw-bold">
-          ← Volver a órdenes
+        <Link to={rutaVolver} className="btn btn-outline-dark btn-sm fw-bold">
+          ← Volver
         </Link>
       </div>
 
-      {error && (
-        <div className="alert alert-danger" role="alert">
-          {error}
+      {feedback.texto && (
+        <div className={`alert alert-${feedback.tipo} shadow-sm`} role="alert">
+          {feedback.texto}
         </div>
       )}
 
-      {mensajeExito && (
-        <div className="alert alert-success" role="alert">
-          {mensajeExito}
+      {devolucion && (
+        <div
+          className={`alert ${
+            devolucion.estado === ESTADOS_DEVOLUCION.RECHAZADA
+              ? 'alert-danger'
+              : devolucion.estado === ESTADOS_DEVOLUCION.APROBADA ||
+                devolucion.estado === ESTADOS_DEVOLUCION.FINALIZADA
+              ? 'alert-success'
+              : 'alert-warning'
+          } shadow-sm mb-4`}
+        >
+          <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <strong>Solicitud de Devolución #{devolucion.id}:</strong>{' '}
+              {ETIQUETAS_ESTADO_DEVOLUCION[devolucion.estado] || devolucion.estado}
+              <div className="small mt-1">
+                Motivo:{' '}
+                <strong>
+                  {MOTIVOS_DEVOLUCION.find((m) => m.value === devolucion.motivo)?.label ||
+                    devolucion.motivo}
+                </strong>
+                {devolucion.descripcion ? ` — "${devolucion.descripcion}"` : ''}
+              </div>
+            </div>
+            {devolucionPendienteAdmin && (
+              <div className="d-flex gap-2">
+                <button
+                  type="button"
+                  className="btn btn-success btn-sm fw-bold"
+                  onClick={handleAprobarDevolucion}
+                  disabled={procesando}
+                >
+                  Aprobar devolución
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm fw-bold"
+                  onClick={handleRechazarDevolucion}
+                  disabled={procesando}
+                >
+                  Rechazar
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
       <div className="row g-4">
         <div className="col-lg-8">
-          <div className="card p-4 shadow-sm border-0 mb-4 bg-white">
-            <div className="row g-2">
-              <div className="col-sm-6">
-                <p className="mb-1">
-                  <strong>Cliente:</strong> {boleta.usuarioNombre}
+          <div className="card border-0 shadow-sm p-4 mb-4">
+            <div className="d-flex justify-content-between align-items-center border-bottom pb-3 mb-3">
+              <div>
+                <p className="mb-1 text-muted small">
+                  Fecha: <strong>{new Date(boleta.fecha).toLocaleString('es-CL')}</strong>
                 </p>
-                <p className="mb-0">
-                  <strong>Correo:</strong> {boleta.usuarioCorreo}
-                </p>
-              </div>
-              <div className="col-sm-6 text-sm-end">
-                <p className="mb-1">
-                  <strong>Fecha:</strong> {new Date(boleta.fecha).toLocaleString('es-CL')}
-                </p>
-                <p className="mb-0">
-                  <strong>Estado actual:</strong>{' '}
-                  <span className={`badge ${BADGE_ESTADO[boleta.estado] || 'bg-secondary'}`}>
-                    {boleta.estado}
-                  </span>
+                <p className="mb-0 text-muted small">
+                  Cliente: <strong>{boleta.usuarioNombre}</strong> ({boleta.usuarioCorreo})
                 </p>
               </div>
+              <span
+                className={`badge fs-6 ${
+                  boleta.estado === 'CANCELADA' || boleta.estado === 'DEVUELTA'
+                    ? 'bg-danger'
+                    : 'bg-success'
+                }`}
+              >
+                {boleta.estado}
+              </span>
             </div>
-          </div>
 
-          <div className="card p-4 shadow-sm border-0 bg-white">
-            <h5 className="fw-bold mb-3">Productos incluidos</h5>
             <div className="table-responsive">
-              <table className="table align-middle mb-0">
+              <table className="table align-middle">
                 <thead className="table-light">
                   <tr>
                     <th>Producto</th>
-                    <th>Talla</th>
+                    <th>Talla / Color</th>
                     <th>Cant.</th>
-                    <th>Precio Unit.</th>
+                    <th>Precio</th>
                     <th className="text-end">Subtotal</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {boleta.detalles.map((item) => (
-                    <tr key={item.id}>
+                  {boleta.detalles.map((det) => (
+                    <tr key={det.id}>
                       <td>
                         <div className="d-flex align-items-center gap-2">
                           <img
-                            src={item.productoImagen}
-                            alt={item.productoNombre}
-                            style={{ width: '44px', height: '44px', objectFit: 'cover' }}
+                            src={det.productoImagen}
+                            alt={det.productoNombre}
                             className="rounded border"
+                            style={{ width: '44px', height: '44px', objectFit: 'cover' }}
                           />
                           <div>
-                            <div className="fw-bold">{item.productoNombre}</div>
-                            <small className="text-muted">{item.productoId}</small>
+                            <div className="fw-bold">{det.productoNombre}</div>
+                            <small className="text-muted">{det.productoId}</small>
                           </div>
                         </div>
                       </td>
-                      <td>{item.talla}</td>
-                      <td>{item.cantidad}</td>
-                      <td>${item.precioUnitario.toLocaleString('es-CL')}</td>
+                      <td>
+                        {det.talla} / {det.color || 'UNICO'}
+                      </td>
+                      <td>{det.cantidad}</td>
+                      <td>${det.precioUnitario.toLocaleString('es-CL')}</td>
                       <td className="text-end fw-bold">
-                        ${item.subtotal.toLocaleString('es-CL')}
+                        ${det.subtotal.toLocaleString('es-CL')}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            <div className="border-top pt-3 text-end">
+              <div className="text-muted small">
+                Subtotal: <strong>${boleta.subtotal.toLocaleString('es-CL')}</strong>
+              </div>
+              <div className="text-muted small mb-1">
+                Envío: <strong>${boleta.envio.toLocaleString('es-CL')}</strong>
+              </div>
+              <div className="fs-4 fw-bold">
+                Total: ${boleta.total.toLocaleString('es-CL')}
+              </div>
+            </div>
           </div>
         </div>
 
         <div className="col-lg-4">
-          <div className="card p-4 shadow-sm border-0 bg-white mb-4">
-            <h5 className="fw-bold mb-3 border-bottom pb-2">Resumen económico</h5>
-            <div className="d-flex justify-content-between mb-2">
-              <span>Subtotal</span>
-              <span>${boleta.subtotal.toLocaleString('es-CL')}</span>
-            </div>
-            <div className="d-flex justify-content-between mb-3">
-              <span>Envío</span>
-              <span>${boleta.envio.toLocaleString('es-CL')}</span>
-            </div>
-            <hr />
-            <div className="d-flex justify-content-between fw-bold fs-5">
-              <span>Total</span>
-              <strong className="text-warning">${boleta.total.toLocaleString('es-CL')}</strong>
-            </div>
+          {/* Comprobante de Microservicio Pagos (8084) */}
+          <div className="card border-0 shadow-sm p-4 mb-4">
+            <h5 className="fw-bold border-bottom pb-2 mb-3">Comprobante de Pago</h5>
+            {pago ? (
+              <>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Transacción:</span>
+                  <span className="fw-bold font-monospace">{pago.codigoTransaccion}</span>
+                </div>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Estado pago:</span>
+                  <span
+                    className={`badge ${
+                      pago.estado === 'APROBADO'
+                        ? 'bg-success'
+                        : pago.estado === 'REEMBOLSADO'
+                        ? 'bg-warning text-dark'
+                        : 'bg-danger'
+                    }`}
+                  >
+                    {pago.estado}
+                  </span>
+                </div>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Medio:</span>
+                  <strong className="small">
+                    {pago.metodoPago}
+                    {pago.ultimosDigitos ? ` (**** ${pago.ultimosDigitos})` : ''}
+                  </strong>
+                </div>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Monto:</span>
+                  <strong>${pago.monto.toLocaleString('es-CL')}</strong>
+                </div>
+                <p className="text-muted small mt-3 mb-0 border-top pt-2">
+                  {pago.mensajeGateway}
+                </p>
+                {pago.motivoReembolso && (
+                  <div className="alert alert-warning py-2 px-3 small mt-2 mb-0">
+                    <strong>Reembolso:</strong> {pago.motivoReembolso}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-muted small mb-0">
+                Sin comprobante registrado en el microservicio de pagos para esta orden.
+              </p>
+            )}
           </div>
 
-          {/* Controles exclusivos para ADMIN */}
-          {esAdmin && (
-            <div className="card p-4 shadow-sm border-0 bg-white">
-              <h5 className="fw-bold mb-3">Administración de Orden</h5>
-
-              <form onSubmit={handleActualizarEstado}>
-                <label htmlFor="selectEstadoBoleta" className="form-label fw-bold small">
-                  Cambiar estado de la boleta
-                </label>
-                <select
-                  id="selectEstadoBoleta"
-                  className="form-select mb-3"
-                  value={nuevoEstado}
-                  disabled={esEstadoFinal || guardando}
-                  onChange={(e) => setNuevoEstado(e.target.value)}
-                >
-                  {ESTADOS_DISPONIBLES.map((est) => (
-                    <option key={est} value={est}>
-                      {est}
-                    </option>
-                  ))}
-                  {boleta.estado === 'DEVUELTA' && (
-                    <option value="DEVUELTA">DEVUELTA</option>
-                  )}
-                </select>
-
-                {esEstadoFinal && (
-                  <div className="alert alert-secondary py-2 small">
-                    Esta boleta está en estado <strong>{boleta.estado}</strong> y no admite cambios de estado.
+          {/* Seguimiento de Microservicio Envíos (8085) */}
+          <div className="card border-0 shadow-sm p-4 mb-4">
+            <h5 className="fw-bold border-bottom pb-2 mb-3">Seguimiento de Envío</h5>
+            {envio ? (
+              <>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Código seguimiento:</span>
+                  <span className="fw-bold font-monospace">{envio.codigoSeguimiento}</span>
+                </div>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Estado envío:</span>
+                  <span className={`badge ${BADGE_ESTADO_ENVIO[envio.estado] || 'bg-secondary'}`}>
+                    {ETIQUETAS_ESTADO_ENVIO[envio.estado] || envio.estado}
+                  </span>
+                </div>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Tipo despacho:</span>
+                  <strong className="small">{envio.tipoDespacho}</strong>
+                </div>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="text-muted small">Entrega estimada:</span>
+                  <strong className="small">{formatearFechaLocal(envio.fechaEstimada)}</strong>
+                </div>
+                <div className="text-muted small border-top pt-2 mt-2">
+                  <strong>Destino:</strong> {envio.direccion}, {envio.comuna}, {envio.region}
+                </div>
+                {envio.fechaDespacho && (
+                  <div className="text-muted small mt-1">
+                    <strong>Despachado el:</strong>{' '}
+                    {new Date(envio.fechaDespacho).toLocaleString('es-CL')}
                   </div>
                 )}
 
-                {!esEstadoFinal && nuevoEstado === 'CANCELADA' && (
-                  <div className="alert alert-warning py-2 small">
-                    Al cancelar esta boleta se repondrá automáticamente el stock de sus productos.
+                {esStaff && boleta.estado !== 'CANCELADA' && (
+                  <div className="mt-3 pt-2 border-top">
+                    <label className="form-label small fw-bold mb-1">
+                      Actualizar estado logístico
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={envio.estado}
+                      onChange={(e) => handleActualizarEstadoEnvio(e.target.value)}
+                      disabled={procesando}
+                    >
+                      {Object.values(ESTADOS_ENVIO).map((est) => (
+                        <option key={est} value={est}>
+                          {ETIQUETAS_ESTADO_ENVIO[est]}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 )}
+              </>
+            ) : (
+              <p className="text-muted small mb-0">
+                Sin despacho registrado en el microservicio de envíos para esta orden.
+              </p>
+            )}
+          </div>
 
-                <button
-                  type="submit"
-                  className="btn btn-dark w-100 fw-bold mb-3"
-                  disabled={
-                    guardando ||
-                    esEstadoFinal ||
-                    nuevoEstado === boleta.estado
-                  }
-                >
-                  Guardar estado
-                </button>
-              </form>
+          {/* Acciones de Gestión / Devolución */}
+          {(puedeCancelar || puedeSolicitarDevolucion) && (
+            <div className="card border-0 shadow-sm p-4">
+              <h5 className="fw-bold border-bottom pb-2 mb-3">Acciones de Orden</h5>
 
-              <hr />
+              {puedeSolicitarDevolucion && !mostrarForm && (
+                <div className="d-grid gap-2 mb-2">
+                  <button
+                    type="button"
+                    className="btn btn-outline-warning text-dark fw-bold"
+                    onClick={() => setMostrarForm(true)}
+                    disabled={procesando}
+                  >
+                    Solicitar Devolución
+                  </button>
+                </div>
+              )}
 
-              {!confirmarEliminar ? (
-                <button
-                  type="button"
-                  className="btn btn-outline-danger btn-sm w-100"
-                  onClick={() => setConfirmarEliminar(true)}
-                  disabled={guardando}
-                >
-                  Eliminar boleta
-                </button>
-              ) : (
-                <div className="bg-light p-3 rounded border text-center">
-                  <p className="small fw-bold text-danger mb-2">
-                    ¿Confirmas eliminar esta boleta permanentemente?
-                  </p>
+              {mostrarForm && (
+                <form onSubmit={handleCrearSolicitudDevolucion} className="mb-3">
+                  <div className="mb-2">
+                    <label className="form-label small fw-bold">Motivo</label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={motivo}
+                      onChange={(e) => setMotivo(e.target.value)}
+                    >
+                      {MOTIVOS_DEVOLUCION.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="mb-2">
+                    <label className="form-label small fw-bold">Descripción (opcional)</label>
+                    <textarea
+                      className="form-control form-control-sm"
+                      rows="2"
+                      value={descripcion}
+                      onChange={(e) => setDescripcion(e.target.value)}
+                    />
+                  </div>
                   <div className="d-flex gap-2">
                     <button
-                      type="button"
-                      className="btn btn-danger btn-sm flex-grow-1 fw-bold"
-                      onClick={handleEliminarBoleta}
-                      disabled={guardando}
+                      type="submit"
+                      className="btn btn-warning btn-sm fw-bold flex-grow-1"
+                      disabled={procesando}
                     >
-                      Sí, eliminar
+                      {procesando ? 'Enviando...' : 'Confirmar solicitud'}
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm flex-grow-1"
-                      onClick={() => setConfirmarEliminar(false)}
-                      disabled={guardando}
+                      className="btn btn-outline-secondary btn-sm"
+                      onClick={() => setMostrarForm(false)}
+                      disabled={procesando}
                     >
                       Cancelar
                     </button>
                   </div>
+                </form>
+              )}
+
+              {puedeCancelar && (
+                <div className="d-grid gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-danger fw-bold"
+                    onClick={handleCancelarBoleta}
+                    disabled={procesando}
+                  >
+                    Cancelar Orden y Reembolsar
+                  </button>
                 </div>
               )}
             </div>
