@@ -83,10 +83,13 @@ api.interceptors.response.use(
     const status = error.response?.status;
 
     if (status === 403) {
-      const mensaje =
-        error.response?.data?.message ||
-        'No tienes permisos suficientes para realizar esta acción.';
-      window.dispatchEvent(new CustomEvent('auth:forbidden', { detail: mensaje }));
+      const metodo = (originalRequest?.method || 'get').toLowerCase();
+      if (metodo !== 'get') {
+        const mensaje =
+          error.response?.data?.message ||
+          'No tienes permisos suficientes para realizar esta acción.';
+        window.dispatchEvent(new CustomEvent('auth:forbidden', { detail: mensaje }));
+      }
       return Promise.reject(error);
     }
 

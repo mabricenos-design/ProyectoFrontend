@@ -28,14 +28,21 @@ const BannerPermisoGlobal = () => {
 
   return (
     <div className="container mt-3">
-      <div className="alert alert-danger alert-dismissible fade show shadow-sm mb-0" role="alert">
-        <strong>Acceso restringido:</strong> {avisoPermiso}
+      <div
+        className="alert alert-danger d-flex justify-content-between align-items-center shadow-sm mb-0"
+        role="alert"
+      >
+        <div>
+          <strong>Acceso restringido:</strong> {avisoPermiso}
+        </div>
         <button
           type="button"
-          className="btn-close"
+          className="btn btn-sm btn-outline-danger fw-bold ms-3"
           aria-label="Cerrar"
           onClick={limpiarAvisoPermiso}
-        ></button>
+        >
+          ✕
+        </button>
       </div>
     </div>
   );
@@ -51,14 +58,12 @@ export function App() {
             <BannerPermisoGlobal />
             <div className="flex-grow-1">
               <Routes>
-                {/* Rutas públicas */}
                 <Route path="/" element={<Home />} />
                 <Route path="/productos" element={<Catalog />} />
                 <Route path="/detalle/:id" element={<ProductDetail />} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/registro" element={<Register />} />
 
-                {/* Rutas de compra (CLIENTE y ADMIN) */}
                 <Route
                   path="/carrito"
                   element={
@@ -84,7 +89,6 @@ export function App() {
                   }
                 />
 
-                {/* Rutas de gestión de órdenes */}
                 <Route
                   path="/ordenes"
                   element={
@@ -102,7 +106,6 @@ export function App() {
                   }
                 />
 
-                {/* Ruta exclusiva de administración (ADMIN) */}
                 <Route
                   path="/admin"
                   element={
@@ -112,7 +115,6 @@ export function App() {
                   }
                 />
 
-                {/* Ruta de Reporte de Ventas (ADMIN y VENDEDOR) */}
                 <Route
                   path="/reporte-ventas"
                   element={
@@ -122,7 +124,6 @@ export function App() {
                   }
                 />
 
-                {/* Ruta por defecto */}
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </div>
