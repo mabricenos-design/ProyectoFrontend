@@ -4,11 +4,12 @@ import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { boletaService } from '../services/boletaService';
 import { envioService } from '../services/envioService';
+import { cuponService } from '../services/cuponService';
 import { extraerMensajeError } from '../services/api';
 
 export const Checkout = () => {
   const navigate = useNavigate();
-  const { carrito, vaciarCarrito, subtotal, envio, total } = useCart();
+  const { carrito, vaciarCarrito, subtotal, envio } = useCart();
   const { usuario } = useAuth();
 
   const [region, setRegion] = useState('Región Metropolitana');
@@ -16,12 +17,65 @@ export const Checkout = () => {
   const [direccion, setDireccion] = useState('');
   const [tipoDespacho, setTipoDespacho] = useState('ESTANDAR');
 
+  // Cupón de descuento
+  const [codigoCupon, setCodigoCupon] = useState('');
+  const [cuponAplicado, setCuponAplicado] = useState(() => {
+    try {
+      const guardado = sessionStorage.getItem('cuponAplicado');
+      return guardado ? JSON.parse(guardado) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [errorCupon, setErrorCupon] = useState('');
+  const [validandoCupon, setValidandoCupon] = useState(false);
+
   const [titular, setTitular] = useState(usuario ? usuario.nombre : '');
   const [numeroTarjeta, setNumeroTarjeta] = useState('');
   const [vencimiento, setVencimiento] = useState('');
   const [cvv, setCvv] = useState('');
   const [procesando, setProcesando] = useState(false);
   const [errorPago, setErrorPago] = useState('');
+
+  const descuentoBruto = cuponAplicado
+    ? Number(cuponAplicado.montoDescuento ?? cuponAplicado.descuento ?? 0)
+    : 0;
+  const descuento = Math.min(subtotal, Math.max(0, descuentoBruto));
+  const totalFinal = Math.max(0, subtotal - descuento) + envio;
+
+  const handleAplicarCupon = async () => {
+    const codigoLimpio = codigoCupon.trim().toUpperCase();
+    if (!codigoLimpio) return;
+
+    setErrorCupon('');
+    setValidandoCupon(true);
+    try {
+      const resp = await cuponService.validar(codigoLimpio, subtotal);
+      if (resp && resp.valido === false) {
+        setCuponAplicado(null);
+        sessionStorage.removeItem('cuponAplicado');
+        setErrorCupon(resp.mensaje || 'El cupón no es válido.');
+        return;
+      }
+      const datosCupon = { ...resp, codigo: resp?.codigo || codigoLimpio };
+      setCuponAplicado(datosCupon);
+      setCodigoCupon(datosCupon.codigo);
+      sessionStorage.setItem('cuponAplicado', JSON.stringify(datosCupon));
+    } catch (err) {
+      setCuponAplicado(null);
+      sessionStorage.removeItem('cuponAplicado');
+      setErrorCupon(extraerMensajeError(err, 'Cupón inválido o no cumple el monto mínimo.'));
+    } finally {
+      setValidandoCupon(false);
+    }
+  };
+
+  const handleQuitarCupon = () => {
+    setCuponAplicado(null);
+    setCodigoCupon('');
+    setErrorCupon('');
+    sessionStorage.removeItem('cuponAplicado');
+  };
 
   const handlePago = async (e) => {
     e.preventDefault();
@@ -34,7 +88,21 @@ export const Checkout = () => {
 
     try {
       setProcesando(true);
-      const boletaGenerada = await boletaService.crear(carrito);
+      const boletaGenerada = await boletaService.crear(carrito, {
+        envio,
+        descuento,
+        codigoCupon: cuponAplicado?.codigo || null,
+      });
+
+      if (cuponAplicado?.codigo) {
+        try {
+          await cuponService.canjear(cuponAplicado.codigo, subtotal);
+        } catch {
+          // No bloqueamos la orden si falla el registro del uso del cupón
+        }
+        sessionStorage.removeItem('cuponAplicado');
+        setCuponAplicado(null);
+      }
 
       try {
         await envioService.crear({
@@ -75,8 +143,11 @@ export const Checkout = () => {
           <span className="text-warning fw-bold text-uppercase small">MODAEXPRESS</span>
           <h2 className="fw-bold">Datos de Despacho y Pago</h2>
           <p className="text-muted small mb-0">
-            Total a pagar: <strong className="text-dark">${total.toLocaleString('es-CL')}</strong>{' '}
-            (Subtotal ${subtotal.toLocaleString('es-CL')} + Envío ${envio.toLocaleString('es-CL')})
+            Total a pagar:{' '}
+            <strong className="text-dark">${totalFinal.toLocaleString('es-CL')}</strong>{' '}
+            (Subtotal ${subtotal.toLocaleString('es-CL')}
+            {descuento > 0 ? ` - Descuento $${descuento.toLocaleString('es-CL')}` : ''} + Envío $
+            {envio.toLocaleString('es-CL')})
           </p>
         </div>
 
@@ -87,6 +158,49 @@ export const Checkout = () => {
         )}
 
         <form onSubmit={handlePago}>
+          <div className="mb-3">
+            <label className="form-label fw-bold small" htmlFor="cuponCheckout">
+              Cupón de descuento
+            </label>
+            <div className="input-group input-group-sm">
+              <input
+                id="cuponCheckout"
+                type="text"
+                className="form-control text-uppercase"
+                placeholder="Ej: MODA10"
+                value={cuponAplicado ? cuponAplicado.codigo : codigoCupon}
+                onChange={(e) => setCodigoCupon(e.target.value.toUpperCase())}
+                disabled={procesando || validandoCupon || Boolean(cuponAplicado)}
+              />
+              {cuponAplicado ? (
+                <button
+                  type="button"
+                  className="btn btn-outline-danger fw-bold"
+                  onClick={handleQuitarCupon}
+                  disabled={procesando}
+                >
+                  Quitar
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-dark fw-bold"
+                  onClick={handleAplicarCupon}
+                  disabled={procesando || validandoCupon || !codigoCupon.trim()}
+                >
+                  {validandoCupon ? 'Validando...' : 'Aplicar'}
+                </button>
+              )}
+            </div>
+            {errorCupon && <div className="text-danger small mt-1">{errorCupon}</div>}
+            {cuponAplicado && (
+              <div className="text-success small mt-1">
+                Cupón <strong>{cuponAplicado.codigo}</strong> aplicado (-$
+                {descuento.toLocaleString('es-CL')})
+              </div>
+            )}
+          </div>
+
           <div className="row g-2 mb-3">
             <div className="col-6">
               <label className="form-label fw-bold" htmlFor="regionCheckout">

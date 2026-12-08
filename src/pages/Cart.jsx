@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { boletaService } from '../services/boletaService';
 import { pagoService } from '../services/pagoService';
 import { envioService } from '../services/envioService';
+import { cuponService } from '../services/cuponService';
 import { extraerMensajeError } from '../services/api';
 
 const COSTO_ENVIO_DEFAULT = 3500;
@@ -45,11 +46,24 @@ export const Cart = () => {
   });
   const [cotizando, setCotizando] = useState(false);
 
+  // Cupón de descuento (Microservicio Cupones - 8091)
+  const [codigoCupon, setCodigoCupon] = useState('');
+  const [cuponAplicado, setCuponAplicado] = useState(() => {
+    try {
+      const guardado = sessionStorage.getItem('cuponAplicado');
+      return guardado ? JSON.parse(guardado) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [errorCupon, setErrorCupon] = useState('');
+  const [validandoCupon, setValidandoCupon] = useState(false);
+
   const [metodoPago, setMetodoPago] = useState('TARJETA_CREDITO');
   const [tarjetasGuardadas, setTarjetasGuardadas] = useState([]);
   const [tarjetaSeleccionadaId, setTarjetaSeleccionadaId] = useState('NUEVA');
 
-  // Formulario nueva tarjeta (sin datos prellenados)
+  // Formulario nueva tarjeta
   const [numeroTarjeta, setNumeroTarjeta] = useState('');
   const [titular, setTitular] = useState('');
   const [fechaExpiracion, setFechaExpiracion] = useState('');
@@ -122,7 +136,51 @@ export const Cart = () => {
 
   const subtotal = carrito.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
   const envio = carrito.length > 0 ? cotizacion.costo : 0;
-  const total = subtotal + envio;
+  const descuentoBruto = cuponAplicado
+    ? Number(cuponAplicado.montoDescuento ?? cuponAplicado.descuento ?? 0)
+    : 0;
+  const descuento = Math.min(subtotal, Math.max(0, descuentoBruto));
+  const total = Math.max(0, subtotal - descuento) + envio;
+
+  const handleAplicarCupon = async (e) => {
+    e.preventDefault();
+    const codigoLimpio = codigoCupon.trim().toUpperCase();
+    if (!codigoLimpio) return;
+
+    setErrorCupon('');
+    setValidandoCupon(true);
+    try {
+      const resp = await cuponService.validar(codigoLimpio, subtotal);
+      if (resp && resp.valido === false) {
+        setCuponAplicado(null);
+        sessionStorage.removeItem('cuponAplicado');
+        setErrorCupon(resp.mensaje || 'El cupón no es válido para esta compra.');
+        return;
+      }
+      const datosCupon = {
+        ...resp,
+        codigo: resp?.codigo || codigoLimpio,
+      };
+      setCuponAplicado(datosCupon);
+      setCodigoCupon(datosCupon.codigo);
+      sessionStorage.setItem('cuponAplicado', JSON.stringify(datosCupon));
+    } catch (err) {
+      setCuponAplicado(null);
+      sessionStorage.removeItem('cuponAplicado');
+      setErrorCupon(
+        extraerMensajeError(err, 'Cupón inválido, expirado o no cumple el monto mínimo.')
+      );
+    } finally {
+      setValidandoCupon(false);
+    }
+  };
+
+  const handleQuitarCupon = () => {
+    setCuponAplicado(null);
+    setCodigoCupon('');
+    setErrorCupon('');
+    sessionStorage.removeItem('cuponAplicado');
+  };
 
   const esPagoConTarjeta = metodoPago === 'TARJETA_CREDITO' || metodoPago === 'TARJETA_DEBITO';
   const tarjetasDelTipo = tarjetasGuardadas.filter((t) => t.tipoTarjeta === metodoPago);
@@ -229,11 +287,24 @@ export const Cart = () => {
         cvv: esPagoConTarjeta ? cvvLimpio : null,
         forzarRechazo: false,
         envio,
+        descuento,
+        codigoCupon: cuponAplicado?.codigo || null,
         direccion: direccion.trim(),
         comuna: comuna.trim(),
         region,
         tipoDespacho,
       });
+
+      // Registrar uso del cupón en microservicio-cupones (8091)
+      if (cuponAplicado?.codigo) {
+        try {
+          await cuponService.canjear(cuponAplicado.codigo, subtotal);
+        } catch {
+          // La boleta ya fue aprobada; no bloqueamos la orden si falla el registro del uso
+        }
+        sessionStorage.removeItem('cuponAplicado');
+        setCuponAplicado(null);
+      }
 
       // Registrar despacho en microservicio-envios (8085)
       try {
@@ -298,7 +369,10 @@ export const Cart = () => {
         <button
           type="button"
           className="btn btn-outline-danger btn-sm fw-bold"
-          onClick={vaciarCarrito}
+          onClick={() => {
+            handleQuitarCupon();
+            vaciarCarrito();
+          }}
           disabled={procesando}
         >
           Vaciar carrito
@@ -475,10 +549,61 @@ export const Cart = () => {
           <div className="card border-0 shadow-sm p-4">
             <h5 className="fw-bold border-bottom pb-2 mb-3">Resumen y Datos Bancarios</h5>
 
+            {/* Caja para aplicar cupón de descuento */}
+            <form onSubmit={handleAplicarCupon} className="mb-3">
+              <label htmlFor="inputCodigoCupon" className="form-label fw-bold small">
+                ¿Tienes un cupón de descuento?
+              </label>
+              <div className="input-group input-group-sm">
+                <input
+                  id="inputCodigoCupon"
+                  type="text"
+                  className="form-control text-uppercase"
+                  placeholder="Ej: MODA10 o BIENVENIDO5000"
+                  value={cuponAplicado ? cuponAplicado.codigo : codigoCupon}
+                  onChange={(e) => setCodigoCupon(e.target.value.toUpperCase())}
+                  disabled={procesando || validandoCupon || Boolean(cuponAplicado)}
+                />
+                {cuponAplicado ? (
+                  <button
+                    type="button"
+                    className="btn btn-outline-danger fw-bold"
+                    onClick={handleQuitarCupon}
+                    disabled={procesando}
+                  >
+                    Quitar
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="btn btn-dark fw-bold"
+                    disabled={procesando || validandoCupon || !codigoCupon.trim()}
+                  >
+                    {validandoCupon ? 'Validando...' : 'Aplicar'}
+                  </button>
+                )}
+              </div>
+              {errorCupon && <div className="text-danger small mt-1">{errorCupon}</div>}
+              {cuponAplicado && (
+                <div className="text-success small mt-1">
+                  Cupón <strong>{cuponAplicado.codigo}</strong> aplicado correctamente (-$
+                  {descuento.toLocaleString('es-CL')}).
+                </div>
+              )}
+            </form>
+
             <div className="d-flex justify-content-between mb-2">
               <span className="text-muted">Subtotal</span>
               <strong>${subtotal.toLocaleString('es-CL')}</strong>
             </div>
+
+            {descuento > 0 && (
+              <div className="d-flex justify-content-between mb-2 text-success">
+                <span>Descuento ({cuponAplicado?.codigo})</span>
+                <strong>-${descuento.toLocaleString('es-CL')}</strong>
+              </div>
+            )}
+
             <div className="d-flex justify-content-between mb-3 border-bottom pb-3">
               <span className="text-muted">
                 Envío ({tipoDespacho === 'EXPRESS' ? 'Express' : 'Estándar'})
