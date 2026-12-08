@@ -101,6 +101,12 @@ export const Navbar = () => {
                 </>
               )}
 
+                            {estaAutenticado && (
+                <li className="nav-item">
+                  <Link className="nav-link fw-bold" to="/soporte">Soporte</Link>
+                </li>
+              )}
+
               {estaAutenticado ? (
                 <li className="nav-item">
                   <button

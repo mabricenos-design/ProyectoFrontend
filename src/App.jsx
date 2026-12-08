@@ -20,6 +20,7 @@ import { Admin } from './pages/Admin';
 import { OrdersList } from './pages/OrdersList';
 import { OrderDetail } from './pages/OrderDetail';
 import ReporteVentas from './pages/ReporteVentas';
+import { Soporte } from './pages/Soporte';
 
 const BannerPermisoGlobal = () => {
   const { avisoPermiso, limpiarAvisoPermiso } = useAuth();
@@ -120,6 +121,15 @@ export function App() {
                   element={
                     <RutaProtegida roles={['ADMIN', 'VENDEDOR']}>
                       <ReporteVentas />
+                    </RutaProtegida>
+                  }
+                />
+
+                                <Route
+                  path="/soporte"
+                  element={
+                    <RutaProtegida roles={['CLIENTE', 'ADMIN', 'VENDEDOR']}>
+                      <Soporte />
                     </RutaProtegida>
                   }
                 />
