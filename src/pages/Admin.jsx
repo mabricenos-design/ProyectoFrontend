@@ -6,6 +6,7 @@ import { boletaService } from '../services/boletaService';
 import { usuarioService } from '../services/usuarioService';
 import { inventarioService } from '../services/inventarioService';
 import { pagoService } from '../services/pagoService';
+import { resenaService } from '../services/resenaService';
 import {
   devolucionService,
   ESTADOS_DEVOLUCION,
@@ -67,6 +68,7 @@ export const Admin = () => {
   const [pagos, setPagos] = useState([]);
   const [resumenPagos, setResumenPagos] = useState(null);
   const [devoluciones, setDevoluciones] = useState([]);
+  const [resenas, setResenas] = useState([]);
 
   // Estado formulario Productos
   const [formProducto, setFormProducto] = useState(PRODUCTO_INICIAL);
@@ -91,6 +93,9 @@ export const Admin = () => {
   const [filtroEstadoDevolucion, setFiltroEstadoDevolucion] = useState('TODOS');
   const [rechazandoDevolucionId, setRechazandoDevolucionId] = useState(null);
   const [motivoRechazo, setMotivoRechazo] = useState('');
+
+  // Filtro Reseñas
+  const [filtroResena, setFiltroResena] = useState('');
 
   const mostrarFeedback = (tipo, texto) => {
     setMensaje({ tipo, texto });
@@ -123,14 +128,15 @@ export const Admin = () => {
         );
       }
 
-      // Cargar datos de microservicios Inventario (8083), Pagos (8084) y Devoluciones (8086)
-      const [invRes, alertasRes, pagosRes, resumenPagosRes, devolucionesRes] =
+      // Cargar datos de microservicios Inventario (8083), Pagos (8084), Devoluciones (8086) y Reseñas (8090)
+      const [invRes, alertasRes, pagosRes, resumenPagosRes, devolucionesRes, resenasRes] =
         await Promise.allSettled([
           inventarioService.listar(),
           inventarioService.obtenerAlertas(),
           pagoService.listarTodos(),
           pagoService.obtenerResumen(),
           devolucionService.listarTodas(),
+          resenaService.listarTodas(),
         ]);
 
       if (invRes.status === 'fulfilled') {
@@ -150,6 +156,9 @@ export const Admin = () => {
         const listaDev = Array.isArray(rawDev) ? rawDev : rawDev?.content || [];
         setDevoluciones(listaDev);
       }
+      if (resenasRes.status === 'fulfilled') {
+        setResenas(Array.isArray(resenasRes.value) ? resenasRes.value : []);
+      }
     } catch (err) {
       mostrarFeedback('danger', extraerMensajeError(err, 'Error al cargar los datos del panel.'));
     } finally {
@@ -160,6 +169,24 @@ export const Admin = () => {
   useEffect(() => {
     cargarTodo();
   }, [cargarTodo]);
+
+  // ==================== HANDLERS RESEÑAS ====================
+  const handleToggleVisibilidadResena = async (resena) => {
+    setMensaje({ tipo: '', texto: '' });
+    try {
+      setGuardando(true);
+      await resenaService.cambiarVisibilidad(resena.id, !resena.visible);
+      mostrarFeedback(
+        'success',
+        `Reseña #${resena.id} ${!resena.visible ? 'publicada nuevamente' : 'ocultada del catálogo'}.`
+      );
+      await cargarTodo();
+    } catch (err) {
+      mostrarFeedback('danger', extraerMensajeError(err, 'No se pudo cambiar la visibilidad de la reseña.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
 
   // ==================== HANDLERS DEVOLUCIONES ====================
   const handleAprobarDevolucion = async (devolucion) => {
@@ -478,6 +505,16 @@ export const Admin = () => {
     )
     .sort((a, b) => Number(b.id) - Number(a.id));
 
+  const resenasFiltradas = resenas.filter((r) => {
+    const q = filtroResena.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(r.productoId || '').toLowerCase().includes(q) ||
+      String(r.usuarioCorreo || '').toLowerCase().includes(q) ||
+      String(r.comentario || '').toLowerCase().includes(q)
+    );
+  });
+
   return (
     <main className="container my-5">
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
@@ -572,6 +609,15 @@ export const Admin = () => {
                 {devolucionesPendientes.length}
               </span>
             )}
+          </button>
+        </li>
+        <li className="nav-item">
+          <button
+            type="button"
+            className={`nav-link fw-bold ${pestanaActiva === 'resenas' ? 'active text-dark' : 'text-muted'}`}
+            onClick={() => setPestanaActiva('resenas')}
+          >
+            Reseñas ({resenas.length})
           </button>
         </li>
         <li className="nav-item">
@@ -1467,6 +1513,104 @@ export const Admin = () => {
                           </tr>
                         );
                       })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== PESTAÑA RESEÑAS ==================== */}
+          {pestanaActiva === 'resenas' && (
+            <div className="card shadow-sm border p-4 bg-white">
+              <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 border-bottom pb-3">
+                <div>
+                  <h4 className="fw-bold mb-0">Moderación de Reseñas (MS Reseñas)</h4>
+                  <small className="text-muted">
+                    Controla la visibilidad de las reseñas verificadas en las fichas de producto.
+                  </small>
+                </div>
+
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={{ maxWidth: '280px' }}
+                  placeholder="Buscar por producto, correo o texto..."
+                  value={filtroResena}
+                  onChange={(e) => setFiltroResena(e.target.value)}
+                />
+              </div>
+
+              <div className="table-responsive">
+                <table className="table table-hover align-middle mb-0">
+                  <thead className="table-dark">
+                    <tr>
+                      <th>ID</th>
+                      <th>Producto</th>
+                      <th>Boleta</th>
+                      <th>Cliente</th>
+                      <th>Nota / Calce</th>
+                      <th>Comentario</th>
+                      <th>Estado</th>
+                      <th>Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {resenasFiltradas.length === 0 ? (
+                      <tr>
+                        <td colSpan="8" className="text-center text-muted py-4">
+                          No hay reseñas registradas o el microservicio de reseñas (8090) no está disponible.
+                        </td>
+                      </tr>
+                    ) : (
+                      resenasFiltradas.map((r) => (
+                        <tr key={r.id}>
+                          <td className="fw-bold">#{r.id}</td>
+                          <td>
+                            <Link to={`/detalle/${r.productoId}`} className="fw-bold">
+                              {r.productoId}
+                            </Link>
+                          </td>
+                          <td>
+                            <Link to={`/ordenes/${r.boletaId}`} className="fw-bold">
+                              #{r.boletaId}
+                            </Link>
+                          </td>
+                          <td className="small">
+                            <div className="fw-bold">{r.usuarioNombre}</div>
+                            <span className="text-muted">{r.usuarioCorreo}</span>
+                          </td>
+                          <td>
+                            <div className="text-warning fw-bold">
+                              {'★'.repeat(r.calificacion)}
+                              {'☆'.repeat(5 - r.calificacion)}
+                            </div>
+                            <span className="badge bg-light text-dark border">
+                              {r.tallaComprada || 'UNICO'} · {r.calce}
+                            </span>
+                          </td>
+                          <td className="small" style={{ maxWidth: '280px' }}>
+                            {r.comentario}
+                          </td>
+                          <td>
+                            <span className={`badge ${r.visible ? 'bg-success' : 'bg-secondary'}`}>
+                              {r.visible ? 'Visible' : 'Oculta'}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className={`btn btn-sm fw-bold ${
+                                r.visible ? 'btn-outline-danger' : 'btn-outline-success'
+                              }`}
+                              onClick={() => handleToggleVisibilidadResena(r)}
+                              disabled={guardando}
+                            >
+                              {r.visible ? 'Ocultar' : 'Mostrar'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
                     )}
                   </tbody>
                 </table>

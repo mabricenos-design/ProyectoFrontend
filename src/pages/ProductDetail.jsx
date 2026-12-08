@@ -1,10 +1,32 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { productoService } from '../services/productoService';
 import { inventarioService } from '../services/inventarioService';
+import { boletaService } from '../services/boletaService';
+import { resenaService, OPCIONES_CALCE } from '../services/resenaService';
 import { extraerMensajeError } from '../services/api';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
+
+const RESUMEN_INICIAL = {
+  totalResenas: 0,
+  promedioCalificacion: 0,
+  calcePequeno: 0,
+  calceJusto: 0,
+  calceGrande: 0,
+  resenas: [],
+};
+
+const ETIQUETA_CALCE_CORTA = {
+  PEQUENO: 'Queda pequeña',
+  JUSTO: 'Calce fiel a la talla',
+  GRANDE: 'Queda holgada',
+};
+
+function renderEstrellas(valor) {
+  const redondeado = Math.round(Number(valor) || 0);
+  return '★'.repeat(redondeado) + '☆'.repeat(Math.max(0, 5 - redondeado));
+}
 
 export const ProductDetail = () => {
   const { id } = useParams();
@@ -22,6 +44,77 @@ export const ProductDetail = () => {
   const [color, setColor] = useState('UNICO');
   const [cantidad, setCantidad] = useState(1);
 
+  // Estados de Reseñas y Compra Verificada (MS Reseñas - 8090)
+  const [resumenResenas, setResumenResenas] = useState(RESUMEN_INICIAL);
+  const [comprasElegibles, setComprasElegibles] = useState([]);
+  const [boletaSeleccionada, setBoletaSeleccionada] = useState('');
+  const [calificacion, setCalificacion] = useState(5);
+  const [calce, setCalce] = useState('JUSTO');
+  const [comentario, setComentario] = useState('');
+  const [enviandoResena, setEnviandoResena] = useState(false);
+  const [feedbackResena, setFeedbackResena] = useState({ tipo: '', texto: '' });
+
+  const cargarResenasYCompras = useCallback(async () => {
+    try {
+      const dataResumen = await resenaService.obtenerPorProducto(id);
+      setResumenResenas(dataResumen || RESUMEN_INICIAL);
+    } catch {
+      setResumenResenas(RESUMEN_INICIAL);
+    }
+
+    const esCliente = rol === 'CLIENTE' || rol === 'ROLE_CLIENTE';
+    if (!estaAutenticado || !esCliente) {
+      setComprasElegibles([]);
+      return;
+    }
+
+    const [boletasRes, resenasRes] = await Promise.allSettled([
+      boletaService.listarMisBoletas(),
+      resenaService.listarMisResenas(),
+    ]);
+
+    if (boletasRes.status !== 'fulfilled') {
+      setComprasElegibles([]);
+      return;
+    }
+
+    const misBoletas = Array.isArray(boletasRes.value) ? boletasRes.value : [];
+    const misResenas =
+      resenasRes.status === 'fulfilled' && Array.isArray(resenasRes.value)
+        ? resenasRes.value
+        : [];
+
+    const boletasYaResenadas = new Set(
+      misResenas
+        .filter((r) => String(r.productoId).toUpperCase() === String(id).toUpperCase())
+        .map((r) => Number(r.boletaId))
+    );
+
+    const elegibles = [];
+    misBoletas.forEach((b) => {
+      const estado = String(b.estado || '').trim().toUpperCase();
+      const estadoValido = estado === 'PAGADA' || estado === 'ENTREGADA';
+      if (!estadoValido || boletasYaResenadas.has(Number(b.id))) return;
+
+      const detalleCoincidente = (b.detalles || []).find(
+        (det) =>
+          String(det.productoId || det.producto?.id || '').toUpperCase() ===
+          String(id).toUpperCase()
+      );
+
+      if (detalleCoincidente) {
+        elegibles.push({
+          boletaId: b.id,
+          talla: detalleCoincidente.talla || 'UNICO',
+          fecha: b.fecha,
+        });
+      }
+    });
+
+    setComprasElegibles(elegibles);
+    setBoletaSeleccionada(elegibles.length > 0 ? String(elegibles[0].boletaId) : '');
+  }, [id, estaAutenticado, rol]);
+
   useEffect(() => {
     let activo = true;
 
@@ -36,7 +129,9 @@ export const ProductDetail = () => {
         if (!activo) return;
 
         if (prodRes.status === 'rejected') {
-          setErrorCarga(extraerMensajeError(prodRes.reason, 'No se pudo cargar el detalle del producto.'));
+          setErrorCarga(
+            extraerMensajeError(prodRes.reason, 'No se pudo cargar el detalle del producto.')
+          );
           return;
         }
 
@@ -57,10 +152,12 @@ export const ProductDetail = () => {
     };
 
     cargarProductoEInventario();
+    cargarResenasYCompras();
+
     return () => {
       activo = false;
     };
-  }, [id]);
+  }, [id, cargarResenasYCompras]);
 
   const tallasDisponibles = useMemo(() => {
     if (variantes.length === 0) return ['S', 'M', 'L', 'XL'];
@@ -119,6 +216,53 @@ export const ProductDetail = () => {
     }
   };
 
+  const handlePublicarResena = async (e) => {
+    e.preventDefault();
+    setFeedbackResena({ tipo: '', texto: '' });
+
+    if (!boletaSeleccionada) {
+      setFeedbackResena({ tipo: 'warning', texto: 'Selecciona una compra verificada.' });
+      return;
+    }
+
+    if (!comentario.trim()) {
+      setFeedbackResena({ tipo: 'warning', texto: 'Escribe un comentario sobre tu experiencia.' });
+      return;
+    }
+
+    const compraActiva = comprasElegibles.find(
+      (c) => String(c.boletaId) === String(boletaSeleccionada)
+    );
+
+    try {
+      setEnviandoResena(true);
+      await resenaService.crear({
+        productoId: producto.id,
+        boletaId: Number(boletaSeleccionada),
+        calificacion: Number(calificacion),
+        tallaComprada: compraActiva?.talla || talla,
+        calce,
+        comentario: comentario.trim(),
+      });
+
+      setComentario('');
+      setCalificacion(5);
+      setCalce('JUSTO');
+      setFeedbackResena({
+        tipo: 'success',
+        texto: '¡Gracias! Tu reseña de compra verificada ya está publicada.',
+      });
+      await cargarResenasYCompras();
+    } catch (err) {
+      setFeedbackResena({
+        tipo: 'danger',
+        texto: extraerMensajeError(err, 'No se pudo publicar la reseña.'),
+      });
+    } finally {
+      setEnviandoResena(false);
+    }
+  };
+
   if (cargando) {
     return (
       <main className="container my-5 text-center py-5">
@@ -145,10 +289,15 @@ export const ProductDetail = () => {
   }
 
   const esVendedor = rol === 'VENDEDOR';
+  const totalResenas = resumenResenas.totalResenas || 0;
+  const pctPequeno = totalResenas ? Math.round((resumenResenas.calcePequeno / totalResenas) * 100) : 0;
+  const pctJusto = totalResenas ? Math.round((resumenResenas.calceJusto / totalResenas) * 100) : 0;
+  const pctGrande = totalResenas ? Math.round((resumenResenas.calceGrande / totalResenas) * 100) : 0;
 
   return (
     <main className="container my-5">
-      <div className="card border-0 shadow p-4">
+      {/* Tarjeta principal del producto */}
+      <div className="card border-0 shadow p-4 mb-5">
         <div className="row g-4 align-items-center">
           <div className="col-md-6">
             <img
@@ -159,7 +308,17 @@ export const ProductDetail = () => {
             />
           </div>
           <div className="col-md-6">
-            <span className="badge bg-warning text-dark mb-2">{producto.categoriaNombre}</span>
+            <div className="d-flex justify-content-between align-items-center mb-2">
+              <span className="badge bg-warning text-dark">{producto.categoriaNombre}</span>
+              {totalResenas > 0 && (
+                <span className="small fw-bold text-dark">
+                  <span className="text-warning me-1">★</span>
+                  {resumenResenas.promedioCalificacion.toFixed(1)} ({totalResenas}{' '}
+                  {totalResenas === 1 ? 'reseña' : 'reseñas'})
+                </span>
+              )}
+            </div>
+
             <h2 className="fw-bold">{producto.nombre}</h2>
             <p className="text-muted">
               Código: <strong>{producto.id}</strong>
@@ -260,6 +419,206 @@ export const ProductDetail = () => {
                 ← Volver al catálogo
               </Link>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sección de Reseñas y Guía de Calce (MS Reseñas - 8090) */}
+      <div className="row g-4">
+        <div className="col-lg-4">
+          {/* Resumen de Calificación y Calce */}
+          <div className="card border-0 shadow-sm p-4 mb-4 bg-white">
+            <h5 className="fw-bold border-bottom pb-2 mb-3">Opiniones y Guía de Calce</h5>
+
+            <div className="d-flex align-items-center gap-3 mb-3">
+              <div className="display-5 fw-bold mb-0">
+                {totalResenas > 0 ? resumenResenas.promedioCalificacion.toFixed(1) : '—'}
+              </div>
+              <div>
+                <div className="text-warning fs-5">
+                  {renderEstrellas(resumenResenas.promedioCalificacion)}
+                </div>
+                <small className="text-muted">
+                  Basado en {totalResenas} {totalResenas === 1 ? 'compra verificada' : 'compras verificadas'}
+                </small>
+              </div>
+            </div>
+
+            {totalResenas > 0 && (
+              <div className="border-top pt-3">
+                <p className="small fw-bold mb-2">¿Cómo queda la talla?</p>
+
+                <div className="mb-2">
+                  <div className="d-flex justify-content-between small mb-1">
+                    <span>Queda pequeña</span>
+                    <strong>{pctPequeno}%</strong>
+                  </div>
+                  <div className="progress" style={{ height: '6px' }}>
+                    <div
+                      className="progress-bar bg-warning"
+                      style={{ width: `${pctPequeno}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="mb-2">
+                  <div className="d-flex justify-content-between small mb-1">
+                    <span>Calce perfecto</span>
+                    <strong>{pctJusto}%</strong>
+                  </div>
+                  <div className="progress" style={{ height: '6px' }}>
+                    <div
+                      className="progress-bar bg-success"
+                      style={{ width: `${pctJusto}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="d-flex justify-content-between small mb-1">
+                    <span>Queda holgada</span>
+                    <strong>{pctGrande}%</strong>
+                  </div>
+                  <div className="progress" style={{ height: '6px' }}>
+                    <div
+                      className="progress-bar bg-info"
+                      style={{ width: `${pctGrande}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Formulario solo visible si el cliente compró esta prenda */}
+          {comprasElegibles.length > 0 && (
+            <div className="card border-0 shadow-sm p-4 bg-white">
+              <h5 className="fw-bold border-bottom pb-2 mb-3">Evalúa tu Compra</h5>
+
+              {feedbackResena.texto && (
+                <div className={`alert alert-${feedbackResena.tipo} py-2 small`} role="alert">
+                  {feedbackResena.texto}
+                </div>
+              )}
+
+              <form onSubmit={handlePublicarResena}>
+                <div className="mb-2">
+                  <label className="form-label small fw-bold">Compra verificada</label>
+                  <select
+                    className="form-select form-select-sm"
+                    value={boletaSeleccionada}
+                    onChange={(e) => setBoletaSeleccionada(e.target.value)}
+                    disabled={enviandoResena}
+                  >
+                    {comprasElegibles.map((c) => (
+                      <option key={c.boletaId} value={c.boletaId}>
+                        Boleta #{c.boletaId} — Talla {c.talla} (
+                        {new Date(c.fecha).toLocaleDateString('es-CL')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="mb-2">
+                  <label className="form-label small fw-bold">Calificación</label>
+                  <select
+                    className="form-select form-select-sm"
+                    value={calificacion}
+                    onChange={(e) => setCalificacion(Number(e.target.value))}
+                    disabled={enviandoResena}
+                  >
+                    <option value={5}>★★★★★ (5 - Excelente)</option>
+                    <option value={4}>★★★★☆ (4 - Muy bueno)</option>
+                    <option value={3}>★★★☆☆ (3 - Aceptable)</option>
+                    <option value={2}>★★☆☆☆ (2 - Regular)</option>
+                    <option value={1}>★☆☆☆☆ (1 - Malo)</option>
+                  </select>
+                </div>
+
+                <div className="mb-2">
+                  <label className="form-label small fw-bold">¿Cómo te quedó la talla?</label>
+                  <select
+                    className="form-select form-select-sm"
+                    value={calce}
+                    onChange={(e) => setCalce(e.target.value)}
+                    disabled={enviandoResena}
+                  >
+                    {OPCIONES_CALCE.map((op) => (
+                      <option key={op.value} value={op.value}>
+                        {op.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="mb-3">
+                  <label className="form-label small fw-bold">Comentario</label>
+                  <textarea
+                    className="form-control form-control-sm"
+                    rows="3"
+                    maxLength={1000}
+                    placeholder="Cuéntanos sobre la tela, terminaciones y talla..."
+                    value={comentario}
+                    onChange={(e) => setComentario(e.target.value)}
+                    disabled={enviandoResena}
+                    required
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="btn btn-dark btn-sm w-100 fw-bold py-2"
+                  disabled={enviandoResena}
+                >
+                  {enviandoResena ? 'Publicando...' : 'Publicar Reseña'}
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+
+        {/* Listado de Reseñas Publicadas */}
+        <div className="col-lg-8">
+          <div className="card border-0 shadow-sm p-4 bg-white">
+            <h5 className="fw-bold border-bottom pb-2 mb-3">
+              Reseñas de Clientes ({totalResenas})
+            </h5>
+
+            {totalResenas === 0 ? (
+              <p className="text-muted mb-0 py-3">
+                Aún no hay reseñas para esta prenda. Si ya la compraste, podrás evaluarla desde aquí.
+              </p>
+            ) : (
+              resumenResenas.resenas.map((res) => (
+                <div key={res.id} className="border-bottom py-3">
+                  <div className="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-1">
+                    <div>
+                      <strong>{res.usuarioNombre}</strong>{' '}
+                      <span className="badge bg-success-subtle text-success border border-success-subtle ms-1">
+                        ✓ Compra verificada
+                      </span>
+                    </div>
+                    <small className="text-muted">
+                      {new Date(res.fechaCreacion).toLocaleDateString('es-CL')}
+                    </small>
+                  </div>
+
+                  <div className="d-flex align-items-center gap-2 mb-2">
+                    <span className="text-warning fw-bold">{renderEstrellas(res.calificacion)}</span>
+                    {res.tallaComprada && (
+                      <span className="badge bg-light text-dark border">
+                        Talla: {res.tallaComprada}
+                      </span>
+                    )}
+                    <span className="badge bg-light text-dark border">
+                      {ETIQUETA_CALCE_CORTA[res.calce] || res.calce}
+                    </span>
+                  </div>
+
+                  <p className="mb-0 text-secondary">{res.comentario}</p>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>
